@@ -4,7 +4,8 @@ name: Release
 # including when this tag is pushed.
 on:
   push:
-    tags: ['v*']
+    # Short tags like v0.1 are for GitHub Releases only.
+    tags: ['v*.*.*']
 
 concurrency:
   group: app-store-upload

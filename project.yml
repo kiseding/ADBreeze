@@ -68,7 +68,7 @@ targets:
       base:
         INFOPLIST_FILE: ADBreeze/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.iadb.app
-        MARKETING_VERSION: "1.0.0"
+        MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic

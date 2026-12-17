@@ -46,6 +46,7 @@ jobs:
             -project ADBreeze.xcodeproj \
             -scheme ADBreeze \
             -destination '${{ steps.simulator.outputs.destination }}' \
+            -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
             -skipMacroValidation \
             -skipPackagePluginValidation \

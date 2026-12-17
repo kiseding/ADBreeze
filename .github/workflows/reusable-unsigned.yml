@@ -26,6 +26,8 @@ jobs:
 
       - name: Set up Xcode project
         uses: ./.github/actions/setup-xcode
+        with:
+          cache-prefix: spm
 
       - name: Build unsigned IPA
         id: package
@@ -39,6 +41,7 @@ jobs:
         with:
           name: ADBreeze-unsigned-${{ inputs.build_number }}
           path: ${{ steps.package.outputs.ipa_path }}
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
 

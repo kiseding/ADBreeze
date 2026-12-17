@@ -41,6 +41,8 @@ xcodebuild build \
   -configuration Release \
   -destination 'generic/platform=iOS' \
   -derivedDataPath "$derived_data_path" \
+  -skipPackageUpdates \
+  -showBuildTimingSummary \
   -skipMacroValidation \
   -skipPackagePluginValidation \
   CONFIGURATION_BUILD_DIR="$output_directory/products" \
@@ -65,6 +67,10 @@ fi
 
 actual_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$packaged_app/Info.plist")
 actual_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$packaged_app/Info.plist")
+if [[ -n "$requested_version" && "$actual_version" != "$requested_version" ]]; then
+  echo "Expected version $requested_version, found $actual_version in IPA" >&2
+  exit 1
+fi
 ipa_path="$output_directory/ADBreeze-$actual_version-$actual_build-unsigned.ipa"
 
 (

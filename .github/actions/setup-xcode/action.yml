@@ -1,5 +1,9 @@
 name: Set up Xcode project
-description: Verify Xcode, install XcodeGen when needed, and generate the project.
+description: Select Xcode, restore build caches, and generate the project.
+inputs:
+  cache-prefix:
+    description: Isolate simulator, device, and signed archive products.
+    default: simulator
 
 runs:
   using: composite
@@ -12,25 +16,29 @@ runs:
         xcode-select -p
         echo "XCODE_CACHE_VERSION=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_ENV"
 
-    # swift-syntax alone takes ten minutes to build from scratch, and it is a
-    # build-time dependency of the TCA macros, so it lands on the critical path
-    # of every run. Both DerivedData locations are cached: the default one is
-    # what `xcodebuild test` uses, the other belongs to the packaging script.
-    - name: Cache Swift packages
+    # Keep the existing key and paths for unsigned builds so the last main
+    # build can seed the first release. Debug and archive builds use other keys.
+    - name: Restore Swift packages and Xcode build products
       uses: actions/cache@v4
       with:
         path: |
           ~/Library/Caches/org.swift.swiftpm
           ~/Library/Developer/Xcode/DerivedData
           build/DerivedData
-        key: spm-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_CACHE_VERSION }}-${{ hashFiles('Package.resolved') }}
+        key: ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_CACHE_VERSION }}-${{ hashFiles('Package.resolved') }}
         restore-keys: |
-          spm-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_CACHE_VERSION }}-
+          ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODE_CACHE_VERSION }}-
+
+    - name: Cache the official XcodeGen archive
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/adbreeze/xcodegen.zip
+        key: xcodegen-${{ runner.os }}-${{ hashFiles('scripts/install-xcodegen.sh') }}
+
+    - name: Install prebuilt XcodeGen
+      shell: bash
+      run: bash scripts/install-xcodegen.sh
 
     - name: Generate deterministic project
       shell: bash
-      run: |
-        if ! command -v xcodegen >/dev/null 2>&1; then
-          brew install xcodegen
-        fi
-        scripts/generate-project.sh
+      run: scripts/generate-project.sh

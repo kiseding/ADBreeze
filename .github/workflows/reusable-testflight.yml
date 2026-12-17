@@ -54,6 +54,8 @@ jobs:
 
       - name: Set up Xcode project
         uses: ./.github/actions/setup-xcode
+        with:
+          cache-prefix: archive
 
       - name: Detect central signing configuration
         id: central-config

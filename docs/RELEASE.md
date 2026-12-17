@@ -3,8 +3,8 @@
 GitHub Actions are split by purpose:
 
 - `Pull Request Checks` builds the app and runs unit/UI tests for pull requests.
-- `Unsigned IPA` is the only IPA build. It runs on every branch push, on `vMAJOR.MINOR.PATCH`
-  tags, and on manual runs. A version tag also publishes that IPA as the GitHub release.
+- `Unsigned IPA` builds on branch pushes, version tags, and manual runs. Tags publish
+  the IPA and `SHA256SUMS.txt` on GitHub. Short tags such as `v0.1` map to app version `0.1.0`.
 - `TestFlight` is a manual signed build and upload to App Store Connect.
 - `Release` runs for `vMAJOR.MINOR.PATCH` tags and only uploads that version to TestFlight.
   It does not build another IPA.
@@ -44,7 +44,16 @@ Identifiers & Profiles. The same API credentials are required by the central rep
 ## Running a release
 
 For a TestFlight-only build, run the `TestFlight` workflow and enter the marketing version.
-For a full release, push a semantic version tag:
+For a GitHub-only release, push a two-part version tag. When pushing the branch and tag
+together, include `[tag build]` in the commit message to skip the duplicate branch build.
+Only use this marker when a tag is being pushed with the commit.
+
+```bash
+git tag v0.1
+git push --atomic origin main v0.1
+```
+
+For a GitHub release with TestFlight, push a three-part version tag.
 
 ```bash
 git tag v1.0.0

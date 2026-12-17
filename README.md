@@ -44,6 +44,6 @@ BUILD_NUMBER=1 scripts/build-unsigned-ipa.sh
 
 ## Continuous integration
 
-Every branch push and version tag runs [Unsigned IPA](.github/workflows/unsigned.yml), the only workflow that builds an IPA. The run uploads `ADBreeze-<version>-<build>-unsigned.ipa`. A `vMAJOR.MINOR.PATCH` tag also attaches that IPA to the GitHub release. Pull requests still run unit tests and a generic iOS build. Signed TestFlight uploads stay on the manual `TestFlight` workflow and on version tags, and do not build a second IPA.
+[Unsigned IPA](.github/workflows/unsigned.yml) builds `ADBreeze-<version>-<build>-unsigned.ipa` for branch pushes and version tags. A short tag such as `v0.1` publishes version `0.1.0` on GitHub with a SHA-256 checksum. Three-part tags also trigger TestFlight. Pull requests run simulator tests. See the [release guide](docs/RELEASE.md) for details.
 
 The IPA is unsigned. GitHub Actions does not have an Apple distribution certificate unless the TestFlight secrets in [docs/RELEASE.md](docs/RELEASE.md) are configured.

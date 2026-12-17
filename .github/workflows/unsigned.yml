@@ -1,7 +1,7 @@
 name: Unsigned IPA
 
 # The only workflow that builds an IPA. Branch pushes upload an artifact.
-# A vMAJOR.MINOR.PATCH tag uses the same build and publishes the GitHub release.
+# Version tags publish the same IPA as a GitHub release.
 on:
   push:
     branches:
@@ -11,14 +11,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: unsigned-ipa
-  cancel-in-progress: true
+  group: unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   prepare:
+    # A simultaneous branch + tag push needs only one macOS job.
+    if: github.ref_type == 'tag' || github.event_name != 'push' || !contains(github.event.head_commit.message, '[tag build]')
     runs-on: ubuntu-latest
     outputs:
       marketing_version: ${{ steps.version.outputs.marketing_version }}
@@ -33,12 +35,12 @@ jobs:
           echo "is_release=false" >> "$GITHUB_OUTPUT"
           echo "marketing_version=" >> "$GITHUB_OUTPUT"
           if [[ "$REF" == refs/tags/* ]]; then
-            if [[ ! "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-              echo "::error::Release tags must use vMAJOR.MINOR.PATCH, got $REF_NAME"
+            if [[ ! "$REF_NAME" =~ ^v([0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
+              echo "::error::Expected vMAJOR.MINOR or vMAJOR.MINOR.PATCH"
               exit 1
             fi
             echo "is_release=true" >> "$GITHUB_OUTPUT"
-            echo "marketing_version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+            echo "marketing_version=${BASH_REMATCH[1]}${BASH_REMATCH[2]:-.0}" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -51,6 +53,8 @@ jobs:
   github-release:
     needs: [prepare, build]
     if: needs.prepare.outputs.is_release == 'true'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Download unsigned IPA
@@ -60,9 +64,26 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Check release package and generate SHA-256
+        shell: bash
+        run: |
+          cd release-assets
+          shopt -s nullglob
+          files=(ADBreeze-*.ipa)
+          [[ ${#files[@]} == 1 ]] || exit 1
+          unzip -tq "${files[0]}"
+          sha256sum "${files[0]}" > SHA256SUMS.txt
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          name: ADBreeze ${{ needs.prepare.outputs.marketing_version }}
-          files: release-assets/*.ipa
+          name: ADBreeze ${{ github.ref_name }}
+          files: |
+            release-assets/*.ipa
+            release-assets/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          body: |
+            iOS / iPadOS 17.0+ · ${{ needs.prepare.outputs.marketing_version }}
+
+            此 IPA 未签名，请自行签名后安装。下载后可用 SHA256SUMS.txt 核对文件。
           generate_release_notes: true
