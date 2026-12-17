@@ -36,8 +36,8 @@ fi
 
 set -o pipefail
 xcodebuild build \
-  -project iADB.xcodeproj \
-  -scheme iADB \
+  -project ADBreeze.xcodeproj \
+  -scheme ADBreeze \
   -configuration Release \
   -destination 'generic/platform=iOS' \
   -derivedDataPath "$derived_data_path" \
@@ -47,13 +47,13 @@ xcodebuild build \
   "${build_settings[@]}" \
   2>&1 | tee "$output_directory/build.log"
 
-app_path="$output_directory/products/iADB.app"
+app_path="$output_directory/products/ADBreeze.app"
 if [[ ! -d "$app_path" ]]; then
   echo "Unsigned application was not produced at $app_path" >&2
   exit 1
 fi
 
-packaged_app="$output_directory/package/Payload/iADB.app"
+packaged_app="$output_directory/package/Payload/ADBreeze.app"
 /usr/bin/ditto "$app_path" "$packaged_app"
 find "$packaged_app" -type d -name _CodeSignature -prune -exec rm -rf {} +
 find "$packaged_app" -type f -name embedded.mobileprovision -delete
@@ -65,7 +65,7 @@ fi
 
 actual_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$packaged_app/Info.plist")
 actual_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$packaged_app/Info.plist")
-ipa_path="$output_directory/iADB-$actual_version-$actual_build-unsigned.ipa"
+ipa_path="$output_directory/ADBreeze-$actual_version-$actual_build-unsigned.ipa"
 
 (
   cd "$output_directory/package"

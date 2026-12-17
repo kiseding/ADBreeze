@@ -1,14 +1,14 @@
-# iADB Support
+# ADBreeze Support
 
-Open a support request in [GitHub Issues](https://github.com/h33h/iadb-ios/issues).
+Open a support request in [GitHub Issues](https://github.com/kiseding/iadb-ui/issues).
 
 Include:
 
-- iADB version
+- ADBreeze version
 - iOS or iPadOS version
 - Android version and device model
 - the feature you were using
-- the exact error shown by iADB
+- the exact error shown by ADBreeze
 - steps that reproduce the problem
 
 Do not post pairing codes, ADB keys, serial numbers, private IP addresses,

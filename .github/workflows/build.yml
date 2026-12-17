@@ -43,8 +43,8 @@ jobs:
           set -o pipefail
           mkdir -p build
           xcodebuild test \
-            -project iADB.xcodeproj \
-            -scheme iADB \
+            -project ADBreeze.xcodeproj \
+            -scheme ADBreeze \
             -destination '${{ steps.simulator.outputs.destination }}' \
             -resultBundlePath build/TestResults.xcresult \
             -skipMacroValidation \

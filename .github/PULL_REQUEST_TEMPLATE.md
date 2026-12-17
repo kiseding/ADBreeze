@@ -4,7 +4,7 @@
 
 ## Testing
 
-- [ ] `xcodebuild test -project iADB.xcodeproj -scheme iADB -destination 'platform=iOS Simulator,name=iPhone 16'`
+- [ ] `xcodebuild test -project ADBreeze.xcodeproj -scheme ADBreeze -destination 'platform=iOS Simulator,name=iPhone 16'`
 - [ ] Manual verification completed
 
 ## Notes

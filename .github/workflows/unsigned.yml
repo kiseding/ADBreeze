@@ -56,13 +56,13 @@ jobs:
       - name: Download unsigned IPA
         uses: actions/download-artifact@v4
         with:
-          pattern: iADB-unsigned-*
+          pattern: ADBreeze-unsigned-*
           path: release-assets
           merge-multiple: true
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          name: iADB ${{ needs.prepare.outputs.marketing_version }}
+          name: ADBreeze ${{ needs.prepare.outputs.marketing_version }}
           files: release-assets/*.ipa
           generate_release_notes: true

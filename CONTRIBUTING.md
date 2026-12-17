@@ -14,7 +14,7 @@ brew install xcodegen
 scripts/generate-project.sh
 ```
 
-3. Open `iADB.xcodeproj` and work in the `iADB` scheme.
+3. Open `ADBreeze.xcodeproj` and work in the `ADBreeze` scheme.
 
 ## Before Opening A Pull Request
 
@@ -29,14 +29,14 @@ scripts/generate-project.sh
 ```bash
 scripts/generate-project.sh
 xcodebuild test \
-  -project iADB.xcodeproj \
-  -scheme iADB \
+  -project ADBreeze.xcodeproj \
+  -scheme ADBreeze \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max'
 ```
 
 ## Android Emulator Debug Checks
 
-For production-like manual checks from the iOS Simulator, use the `iADB Android Emulator` scheme after running `scripts/generate-project.sh`.
+For production-like manual checks from the iOS Simulator, use the `ADBreeze Android Emulator` scheme after running `scripts/generate-project.sh`.
 
 Debug builds expose a hidden connection-screen debug modal when you long press the Help section header. Enable `Use Android Emulator`, set host/port, close the modal, and connect through the live ADB client after the configured ADB endpoint is reachable.
 

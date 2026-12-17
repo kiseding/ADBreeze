@@ -1,14 +1,14 @@
 # App Review notes
 
-iADB has no login or server account. It connects to an Android 11 or newer device over the review device's local Wi-Fi network.
+ADBreeze has no login or server account. It connects to an Android 11 or newer device over the review device's local Wi-Fi network.
 
 ## Test setup
 
 1. Put the iPhone or iPad and Android device on the same Wi-Fi network.
 2. On Android, enable Developer options and Wireless debugging.
 3. Open **Pair device with pairing code** on Android.
-4. In iADB, tap **Connect a Device** on the welcome screen, then choose **Pair Device** or select the discovered device. Enter the address, pairing port, and six-digit code shown by Android.
-5. After pairing, iADB connects automatically if the discovered Bonjour service remains available. Otherwise, enter the IP address and regular Wireless debugging port from Android's main Wireless debugging screen, then tap **Connect**. Allow Local Network access when iOS asks.
+4. In ADBreeze, allow Local Network access. On **Devices**, tap **Pair** on the nearby device or **Pair with code**. Confirm the address and pairing port, then enter Android's six-digit code.
+5. After pairing, tap **Connect** if the corresponding Bonjour service is available. Otherwise, return to **Devices** and choose **Enter connection port** under **Saved**. Use the address on Android's main Wireless debugging screen.
 
 After connection, Device, Files, Apps, Console, and Screens become available. Console contains Shell and Logs. Screens can save a captured Android screenshot to Photos after the reviewer grants add-only Photos access.
 
@@ -16,7 +16,7 @@ The pairing port and regular Wireless debugging port differ. If Android closes i
 
 ## Local network use
 
-iADB finds Android devices over these channels, all of them confined to the local subnet:
+ADBreeze finds Android devices on the local subnet using the following channels.
 
 - Bonjour (`_adb-tls-connect._tcp`, `_adb-tls-pairing._tcp`), declared in `NSBonjourServices`.
 - SSDP: a UPnP `M-SEARCH` to `239.255.255.250:1900` plus a unicast copy to each address in the subnet, so discovery still works on access points that drop multicast. No multicast entitlement is used.

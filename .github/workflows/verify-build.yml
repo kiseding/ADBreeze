@@ -49,14 +49,14 @@ jobs:
           echo "destination=$DESTINATION" >> "$GITHUB_OUTPUT"
 
       # Compiles the app target and the test bundle. This is the step that
-      # catches type errors in iADBTests, which the device build never sees.
+      # catches type errors in ADBreezeTests, which the device build never sees.
       - name: Build app and tests
         run: |
           set -o pipefail
           mkdir -p build
           xcodebuild build-for-testing \
-            -project iADB.xcodeproj \
-            -scheme iADB \
+            -project ADBreeze.xcodeproj \
+            -scheme ADBreeze \
             -configuration Debug \
             -destination '${{ steps.simulator.outputs.destination }}' \
             -derivedDataPath build/DerivedData \
@@ -69,8 +69,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild test-without-building \
-            -project iADB.xcodeproj \
-            -scheme iADB \
+            -project ADBreeze.xcodeproj \
+            -scheme ADBreeze \
             -configuration Debug \
             -destination '${{ steps.simulator.outputs.destination }}' \
             -derivedDataPath build/DerivedData \

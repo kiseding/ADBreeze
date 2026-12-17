@@ -37,7 +37,7 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: iADB-unsigned-${{ inputs.build_number }}
+          name: ADBreeze-unsigned-${{ inputs.build_number }}
           path: ${{ steps.package.outputs.ipa_path }}
           if-no-files-found: error
           retention-days: 30
@@ -45,7 +45,7 @@ jobs:
       - name: Summarize IPA
         run: |
           {
-            echo "### iADB unsigned IPA"
+            echo "### ADBreeze unsigned IPA"
             echo ""
             echo "- Ref: \`${{ github.ref_name }}\`"
             echo "- Commit: \`${{ github.sha }}\`"

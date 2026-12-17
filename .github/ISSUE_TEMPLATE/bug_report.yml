@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a defect or regression in iADB
+description: Report a defect or regression in ADBreeze
 title: "[Bug] "
 labels:
   - bug

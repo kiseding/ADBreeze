@@ -90,7 +90,7 @@ jobs:
             echo "Using encrypted central signing assets from commit $(git -C signing-assets rev-parse HEAD)"
           else
             echo 'mode=automatic' >> "$GITHUB_OUTPUT"
-            echo '::warning::Central iADB signing bundle is not present; using ASC automatic signing fallback'
+            echo '::warning::Central ADBreeze signing bundle is not present. Using ASC automatic signing fallback'
           fi
 
       - name: Install age

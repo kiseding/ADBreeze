@@ -29,7 +29,7 @@ Add these GitHub Actions secrets:
 
 Certificates, P12 passwords, and provisioning profiles are stored only inside the
 per-application age-encrypted bundle in `apple-signing-assets`. The deploy key also acts
-as the age identity, so iADB can clone the central repository and decrypt only its own
+as the age identity, so ADBreeze can clone the central repository and decrypt only its own
 bundle. No `.p12`, password, or `.mobileprovision` GitHub secret is needed.
 
 Until `teams/Y743CZ57S7/apps/com.iadb.app/app-store/signing-assets.tar.age` exists, the

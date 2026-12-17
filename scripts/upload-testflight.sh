@@ -30,7 +30,7 @@ if [[ "$signing_mode" != "automatic" && "$signing_mode" != "manual" ]]; then
 fi
 
 output_directory="build/testflight"
-archive_path="$output_directory/iADB.xcarchive"
+archive_path="$output_directory/ADBreeze.xcarchive"
 export_options="$output_directory/ExportOptions.plist"
 rm -rf "$output_directory"
 mkdir -p "$output_directory"
@@ -58,8 +58,8 @@ fi
 
 set -o pipefail
 xcodebuild archive \
-  -project iADB.xcodeproj \
-  -scheme iADB \
+  -project ADBreeze.xcodeproj \
+  -scheme ADBreeze \
   -configuration Release \
   -destination 'generic/platform=iOS' \
   -archivePath "$archive_path" \
@@ -130,4 +130,4 @@ xcodebuild -exportArchive \
   "${authentication_options[@]}" \
   2>&1 | tee "$output_directory/upload.log"
 
-echo "Uploaded iADB $MARKETING_VERSION ($BUILD_NUMBER) to App Store Connect"
+echo "Uploaded ADBreeze $MARKETING_VERSION ($BUILD_NUMBER) to App Store Connect"
