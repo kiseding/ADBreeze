@@ -7,6 +7,7 @@ struct FileManagerFeature {
     struct State: Equatable {
         var currentPath = "/sdcard"
         var entries: [FileEntry] = []
+        var sort: FileSort = .name
         var isConnected = false
         var isLoading = false
         var isWorking = false
@@ -18,6 +19,7 @@ struct FileManagerFeature {
     enum Action {
         case setConnected(Bool)
         case load(String? = nil)
+        case setSort(FileSort)
         case loaded(path: String, Result<[FileEntry], Error>)
         case open(FileEntry)
         case up
@@ -61,13 +63,15 @@ struct FileManagerFeature {
                 }
                 .cancellable(id: CancelID.request, cancelInFlight: true)
 
+            case .setSort(let sort):
+                guard state.sort != sort else { return .none }
+                state.sort = sort
+                state.entries = sort.ordered(state.entries)
+                return .none
+
             case .loaded(let path, .success(let entries)):
                 state.currentPath = path
-                state.entries = entries.sorted {
-                    $0.isNavigableDirectory == $1.isNavigableDirectory
-                        ? $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                        : $0.isNavigableDirectory
-                }
+                state.entries = state.sort.ordered(entries)
                 state.isLoading = false
                 return .none
 

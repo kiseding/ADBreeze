@@ -46,16 +46,45 @@ struct LogcatLineDecoder {
     }
 }
 
+extension LogEntry {
+    var logLine: String {
+        if timestamp.isEmpty && tag.isEmpty { return message }
+        return "\(timestamp) \(pid) \(tid) \(level.rawValue) \(tag): \(message)"
+    }
+
+    // Bound text independently of the row count. Includes separators and newline.
+    var textBytes: Int {
+        timestamp.utf8.count + pid.utf8.count + tid.utf8.count + tag.utf8.count + message.utf8.count + 8
+    }
+}
+
+struct LogcatSnapshot {
+    let rows: [LogEntry]
+
+    func encoded() -> Data {
+        var data = Data()
+        for row in rows {
+            data.append(contentsOf: row.logLine.utf8)
+            data.append(0x0A)
+        }
+        return data
+    }
+}
+
 struct LogcatFilter: Equatable {
     var query = ""
     var levels = Set(LogEntry.LogLevel.allCases)
+    var processID: String?
+    var exactTag: String?
 
     fileprivate var isActive: Bool {
-        !query.isEmpty || levels.count != LogEntry.LogLevel.allCases.count
+        processID != nil || exactTag != nil || !query.isEmpty || levels.count != LogEntry.LogLevel.allCases.count
     }
 
     fileprivate func matches(_ entry: LogEntry) -> Bool {
         guard levels.contains(entry.level) else { return false }
+        if let processID, processID != entry.pid { return false }
+        if let exactTag, exactTag != entry.tag { return false }
         return query.isEmpty || entry.tag.localizedCaseInsensitiveContains(query)
             || entry.message.localizedCaseInsensitiveContains(query) || entry.pid.contains(query)
     }
@@ -65,6 +94,9 @@ struct LogcatFilter: Equatable {
 /// the view reads the original array directly and no second array is kept.
 struct LogcatBuffer: Equatable {
     static let limit = 5_000
+    static let byteLimit = 8 * 1024 * 1024
+    private(set) var textBytes = 0
+    private(set) var hasTrimmed = false
     private(set) var entries: [LogEntry] = []
     private(set) var filter = LogcatFilter()
     private var matches: [LogEntry] = []
@@ -82,7 +114,15 @@ struct LogcatBuffer: Equatable {
     mutating func append(_ batch: [LogEntry]) {
         guard !batch.isEmpty else { return }
         let incoming = batch.suffix(Self.limit)
-        let expired = max(0, entries.count + incoming.count - Self.limit)
+        entries.append(contentsOf: incoming)
+        if filter.isActive { matches.append(contentsOf: incoming.filter(filter.matches)) }
+        for row in incoming { textBytes += row.textBytes }
+        var expired = 0
+        while entries.count - expired > Self.limit || textBytes > Self.byteLimit {
+            textBytes -= entries[expired].textBytes
+            expired += 1
+        }
+        if batch.count > incoming.count || expired > 0 { hasTrimmed = true }
         if expired > 0 {
             // The matches are in arrival order. Walk only the evicted prefix.
             var count = 0
@@ -92,11 +132,11 @@ struct LogcatBuffer: Equatable {
             if count > 0 { matches.removeFirst(count) }
             entries.removeFirst(expired)
         }
-        entries.append(contentsOf: incoming)
-        if filter.isActive { matches.append(contentsOf: incoming.filter(filter.matches)) }
     }
 
     mutating func clear() {
+        textBytes = 0
+        hasTrimmed = false
         entries = []
         matches = []
     }

@@ -43,6 +43,21 @@ final class BusinessFeatureTests: XCTestCase {
         XCTAssertEqual(store.state.buffer.entries.last, recent)
     }
 
+    func testReconnectStartsWithAnEmptyLogAndNoProcessFilter() async {
+        var state = LogcatFeature.State()
+        state.isConnected = true
+        state.buffer.append([log("offline capture")])
+        state.buffer.setFilter(LogcatFilter(exactTag: "test"))
+        let store = TestStore(initialState: state) { LogcatFeature() }
+        await store.send(.setConnected(false)) { $0.isConnected = false }
+        await store.receive(\.stop)
+        XCTAssertEqual(store.state.buffer.visible.count, 1)
+        await store.send(.setConnected(true)) {
+            $0.isConnected = true
+            $0.buffer = LogcatBuffer()
+        }
+    }
+
     func testPairingRejectsIncompleteInputWithoutStartingNetworkWork() async {
         let store = TestStore(initialState: PairingFeature.State()) { PairingFeature() }
 

@@ -53,7 +53,8 @@ struct LogEntry: Identifiable, Equatable {
         guard !trimmed.isEmpty, !trimmed.hasPrefix("---") else { return nil }
 
         let parts = trimmed.split(separator: " ", maxSplits: 5, omittingEmptySubsequences: true).map(String.init)
-        guard parts.count >= 6 else {
+        guard parts.count >= 6, UInt32(parts[2]) != nil, UInt32(parts[3]) != nil,
+              parts[4].count == 1 else {
             return LogEntry(timestamp: "", pid: "", tid: "", level: .unknown, tag: "", message: trimmed)
         }
 

@@ -18,6 +18,35 @@ struct WirelessService: Equatable, Sendable {
 }
 
 enum WirelessDiscovery {
+    enum PairingHandoff: Equatable {
+        case ready(DiscoveredDevice)
+        case enterPort, invalidPort, pairingPort, identityConflict
+    }
+
+    /// A successful pairing supplies an identity and a host, but no connection port.
+    /// Keep the temporary port out of the handoff even after its service disappears.
+    static func afterPairing(guid: String, name: String, pairedAt: DiscoveryEndpoint,
+                             connectionPort: String, nearby: [DiscoveredDevice]) -> PairingHandoff {
+        func isPairing(_ endpoint: DiscoveryEndpoint) -> Bool {
+            endpoint == pairedAt || nearby.contains { $0.host == endpoint.host && $0.pairingPort == endpoint.port }
+        }
+        if !guid.isEmpty, let live = nearby.first(where: { row in
+            guard row.source == .bonjour, row.id == guid, let target = endpoint(for: row) else { return false }
+            return !isPairing(target)
+        }) {
+            return .ready(live)
+        }
+        guard !nearby.contains(where: {
+            $0.host == pairedAt.host && $0.source == .bonjour && $0.port != nil && $0.id != guid
+        }) else { return .identityConflict }
+        guard !connectionPort.isEmpty else { return .enterPort }
+        guard let port = LocalizedDecimalInput.positiveUInt16(connectionPort) else { return .invalidPort }
+        guard !isPairing(DiscoveryEndpoint(host: pairedAt.host, port: port)) else { return .pairingPort }
+        guard !guid.isEmpty else { return .identityConflict }
+        return .ready(DiscoveredDevice(id: guid, name: name.isEmpty ? pairedAt.host : name,
+                                       host: pairedAt.host, port: port, isPaired: true))
+    }
+
     /// Merge the two independently changing Bonjour snapshots by address.
     /// A pairing-only row is actionable even before the connection service starts.
     static func rows(connect: [DiscoveredDevice], pairing: [String: WirelessService]) -> [DiscoveredDevice] {

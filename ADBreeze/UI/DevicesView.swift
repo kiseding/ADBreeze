@@ -398,6 +398,7 @@ struct DevicesView: View {
 private struct PairingSheet: View {
     @Bindable var store: StoreOf<AppFeature>
     @Environment(\.dismiss) private var dismiss
+    @State private var connectionPort = ""
 
     var body: some View {
         NavigationStack {
@@ -406,20 +407,7 @@ private struct PairingSheet: View {
                     if let guid = store.pairing.pairedDeviceGUID {
                         Label("Paired", systemImage: "checkmark.circle.fill")
                             .font(.title2.bold()).foregroundStyle(Theme.accent)
-                        if let device = store.connection.discoveredDevices.first(where: {
-                            $0.source == .bonjour && $0.id == guid && $0.port != nil
-                        }) {
-                            Text(verbatim: WirelessDiscovery.address(device.host, port: device.port))
-                                .font(.body.monospaced()).textSelection(.enabled)
-                            PillButton(title: "Connect", systemImage: "bolt.fill", expands: true) {
-                                store.send(.connection(.connect(device)))
-                                dismiss()
-                            }
-                        } else {
-                            Text("Close the code dialog on Android. Use Nearby or enter the connection port in Saved.")
-                                .foregroundStyle(Theme.secondary)
-                            PillButton(title: "Back to devices", systemImage: "chevron.backward", expands: true) { dismiss() }
-                        }
+                        handoff(guid: guid)
                     } else {
                         Text("On the Android device open Developer options, Wireless debugging, then Pair device with pairing code.")
                             .font(.subheadline).foregroundStyle(Theme.secondary)
@@ -468,6 +456,50 @@ private struct PairingSheet: View {
         }
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
+    }
+
+    @ViewBuilder
+    private func handoff(guid: String) -> some View {
+        if !guid.isEmpty, let pairedAt = WirelessDiscovery.manualEndpoint(host: store.pairing.host, port: store.pairing.port) {
+            let result = WirelessDiscovery.afterPairing(
+                guid: guid, name: store.pairing.pairedDeviceName ?? "", pairedAt: pairedAt,
+                connectionPort: connectionPort, nearby: store.connection.discoveredDevices
+            )
+            if case .identityConflict = result {
+                ErrorBanner(message: "Another device is advertising at this address. Check the address on Android.")
+            } else {
+                let target = targetDevice(result)
+                if let target, target.source == .bonjour {
+                    Text(verbatim: WirelessDiscovery.address(target.host, port: target.port))
+                        .font(.body.monospaced()).textSelection(.enabled)
+                } else {
+                    Text("Close the code dialog on Android. Enter the port next to this IP on the Wireless debugging screen.")
+                        .font(.subheadline).foregroundStyle(Theme.secondary)
+                    Text(verbatim: pairedAt.host).font(.body.monospaced()).textSelection(.enabled)
+                    labeledField("Connection port", text: $connectionPort, keyboard: .numberPad)
+                    if result == .pairingPort {
+                        ErrorBanner(message: "This is a pairing port. Use the connection port from Wireless debugging.")
+                    } else if result == .invalidPort {
+                        ErrorBanner(message: "Enter a port from 1 to 65535.")
+                    }
+                }
+                PillButton(title: "Connect", systemImage: "bolt.fill",
+                           disabled: target == nil || store.connection.connectionState == .connecting, expands: true) {
+                    guard let target else { return }
+                    store.send(.connection(.connect(target)))
+                    dismiss()
+                }
+            }
+        } else {
+            Text("Close the code dialog on Android. Use Nearby or enter the connection port in Saved.")
+                .foregroundStyle(Theme.secondary)
+        }
+        PillButton(title: "Back to devices", systemImage: "chevron.backward", role: .secondary, expands: true) { dismiss() }
+    }
+
+    private func targetDevice(_ result: WirelessDiscovery.PairingHandoff) -> DiscoveredDevice? {
+        if case .ready(let target) = result { return target }
+        return nil
     }
 
     private var canPair: Bool {

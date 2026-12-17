@@ -8,16 +8,16 @@ Native iOS app for Android wireless debugging. Discover a device on the local ne
   direct subnet sweep, manual host/port connect, pairing codes, and saved devices
 - Device properties, battery, and reboot (system, recovery, bootloader)
 - Package list, launch, force-stop, clear data, uninstall, and APK install with live upload progress
-- Remote files: browse, upload, download, rename, move, mkdir, and create a text file
+- Remote files: browse, upload, download, rename, move, create folders and text files, and sort by name, date or size. Long-press a row to copy its path or save a file.
 - Streaming `shell,v2` with local command history
-- Streaming logcat with level and text filters
+- Streaming Logcat with severity presets and text search. Long-press a row to filter by exact PID or tag, then use **…** to export the visible lines to a text file.
 - Screenshot capture and an on-device gallery
 
 ## Connecting over a hotspot
 
 Join your Android device's hotspot, allow Local Network access, and open **Devices**. The local IP shown here belongs to the iPhone or iPad. A hotspot can work without Internet access. Check that Android still has Wireless debugging enabled after the network change.
 
-Keep **Pair device with pairing code** open on Android during first-time pairing. A device advertising only pairing will show **Pair**. After pairing, use **Connect** when the matching service appears. If the hotspot filters Bonjour, open **Manual connect** and paste the current IP and port from Android's main Wireless debugging screen. The code dialog uses a temporary port. Use 5555 only if your device is explicitly configured for it.
+Keep **Pair device with pairing code** open on Android during first-time pairing. After pairing, tap **Connect** when the matching service appears. If the hotspot filters Bonjour, close the code dialog on Android and enter the connection port directly on the pairing success screen. Check that the IP matches the main Wireless debugging screen. If it changed, use **Manual connect** with the new IP and port. The code dialog uses a temporary port. Use 5555 only if your device is explicitly configured for it.
 
 Returning from Settings resumes discovery unless you tapped **Pause**. Tap **Scan** or pull down to resume. Older saved records need a successful connection before their last port is offered again.
 

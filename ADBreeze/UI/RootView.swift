@@ -115,23 +115,9 @@ struct RootView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 46, height: 46)
-                    .background(Theme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: "ADBreeze")
-                        .font(.system(.title2, design: .rounded, weight: .bold))
-                        .foregroundStyle(Theme.cream)
-                    Text("Wireless Android bench")
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondary)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
+            AppBrandHeader()
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
 
             ConnectionStrip(
                 state: store.connection.connectionState,
@@ -208,12 +194,40 @@ struct RootView: View {
     }
 }
 
+private struct AppBrandHeader: View {
+    private static let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        .map { AppVersion.display($0) }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image("BrandIcon")
+                .resizable()
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: "ADBreeze")
+                    .font(.system(.title2, design: .rounded, weight: .bold))
+                    .foregroundStyle(Theme.cream)
+                if let version = Self.version {
+                    Text(verbatim: version)
+                        .font(.subheadline.monospacedDigit().weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct MoreMenuView: View {
     @Bindable var store: StoreOf<AppFeature>
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
+                AppBrandHeader()
                 ConnectionStrip(
                     state: store.connection.connectionState,
                     device: store.connection.connectedDevice

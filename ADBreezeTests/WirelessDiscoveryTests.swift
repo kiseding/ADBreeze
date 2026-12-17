@@ -14,6 +14,39 @@ final class WirelessDiscoveryTests: XCTestCase {
     private let device = DiscoveredDevice(id: "adb-guid", name: "Pixel", host: "192.0.2.1",
                                           port: 39001, isPaired: false, source: .bonjour)
 
+    private func handoff(_ port: String, nearby: [DiscoveredDevice] = []) -> WirelessDiscovery.PairingHandoff {
+        WirelessDiscovery.afterPairing(guid: device.id, name: device.name,
+            pairedAt: DiscoveryEndpoint(host: service.host, port: service.port), connectionPort: port, nearby: nearby)
+    }
+
+    func testPairingWithoutBonjourNeedsASeparateConnectionPort() {
+        XCTAssertEqual(handoff(""), .enterPort)
+        XCTAssertEqual(handoff("0"), .invalidPort)
+        XCTAssertEqual(handoff("65536"), .invalidPort)
+        XCTAssertEqual(handoff(String(service.port)), .pairingPort)
+        var expected = device
+        expected.isPaired = true
+        expected.source = .manual
+        XCTAssertEqual(handoff("３９００１"), .ready(expected))
+    }
+
+    func testPairingHandoffPrefersMatchingServiceAndRejectsAddressReuse() {
+        var moved = device
+        moved.host = "192.0.2.42"
+        let other = DiscoveredDevice(id: "other", name: "Other", host: service.host, port: 39001,
+                                     isPaired: false, source: .bonjour)
+        XCTAssertEqual(handoff("39001", nearby: [other]), .identityConflict)
+        XCTAssertEqual(handoff("39002", nearby: [other, moved]), .ready(moved))
+    }
+
+    func testPairingHandoffIgnoresStaleServiceAndBlocksNewPairingPort() {
+        var stale = device
+        stale.port = service.port
+        stale.pairingPort = 37010
+        XCTAssertEqual(handoff("", nearby: [stale]), .enterPort)
+        XCTAssertEqual(handoff("37010", nearby: [stale]), .pairingPort)
+    }
+
     func testOnlyPairingServiceIsVisibleButCannotConnect() {
         let rows = WirelessDiscovery.rows(connect: [], pairing: [service.host: service])
         XCTAssertEqual(rows.count, 1)

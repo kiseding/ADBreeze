@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct FilesView: View {
@@ -23,12 +24,20 @@ struct FilesView: View {
         let entries = visibleEntries
         VStack(spacing: 0) {
             header
-            if entries.isEmpty && !store.files.isLoading {
+            if entries.isEmpty && !store.files.isLoading && !store.files.entries.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching names", systemImage: "magnifyingglass")
+                } description: {
+                    Text(verbatim: query)
+                } actions: {
+                    Button("Reset filters") { query = "" }
+                }
+            } else if entries.isEmpty && !store.files.isLoading {
                 LabEmpty(
                     symbol: "folder",
                     title: isConnected ? "Empty directory" : "No file session",
                     message: isConnected
-                        ? "This folder has nothing you can see, or the filter hid every name."
+                        ? "No visible files in this folder."
                         : "Connect a device to browse, upload, and pull files."
                 )
             } else {
@@ -42,6 +51,12 @@ struct FilesView: View {
                             fileRow(entry)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Copy path", systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.fullPath }
+                            if !entry.isDirectory {
+                                Button("Save", systemImage: "square.and.arrow.down") { download(entry) }
+                            }
+                        }
                         .listRowBackground(Theme.panel)
                         .listRowSeparatorTint(Theme.line)
                         .listRowInsets(EdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14))
@@ -78,8 +93,10 @@ struct FilesView: View {
         .navigationTitle("Files")
         .labScreen()
         .connectionToolbar(store)
+        .onChange(of: store.files.currentPath) { _, _ in query = "" }
         .onChange(of: store.files.isConnected) { _, connected in
             if !connected {
+                query = ""
                 pendingDelete = nil
                 renameDraft = nil
                 moveDraft = nil
@@ -171,16 +188,24 @@ struct FilesView: View {
                 }
 
                 Menu {
+                    Picker("Sort by", selection: Binding(get: { store.files.sort }, set: { store.send(.files(.setSort($0))) })) {
+                        ForEach(FileSort.allCases, id: \.self) { sort in Text(sort.rawValue.ui).tag(sort) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Button("Copy path", systemImage: "doc.on.doc") { UIPasteboard.general.string = store.files.currentPath }
+                    Divider()
                     ForEach(shortcuts, id: \.self) { path in
                         Button(path) { store.send(.files(.load(path))) }
                     }
                 } label: {
-                    Image(systemName: "bookmark")
+                    Image(systemName: "ellipsis.circle")
                         .font(.body.weight(.semibold))
                         .frame(width: 32, height: 32)
                         .foregroundStyle(Theme.cream)
                         .background(Theme.panel, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .accessibilityLabel("Sort and shortcuts")
                 .disabled(!store.files.canStartRequest)
             }
 
@@ -191,6 +216,10 @@ struct FilesView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .foregroundStyle(Theme.cream)
+                    if !query.isEmpty {
+                        Button("Reset filters", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly).tint(Theme.secondary)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 32)
@@ -292,10 +321,10 @@ struct FilesView: View {
         if let target = entry.symlinkTarget, !target.isEmpty {
             return "→ \(target)"
         }
-        if entry.isDirectory {
-            return entry.date
-        }
-        return [entry.size, entry.date].filter { !$0.isEmpty }.joined(separator: " · ")
+        let modified = entry.time.isEmpty ? entry.date : "\(entry.date) \(entry.time.prefix(5)) UTC"
+        if entry.isDirectory { return modified }
+        let size = Int64(entry.size).map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? entry.size
+        return [size, modified].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private var newFileSheet: some View {

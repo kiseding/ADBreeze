@@ -29,6 +29,11 @@ struct LogcatFeature {
         Reduce { state, action in
             switch action {
             case .setConnected(let value):
+                // Keep the last capture available offline until the next session.
+                if value && !state.isConnected {
+                    state.buffer = LogcatBuffer()
+                    state.errorMessage = nil
+                }
                 state.isConnected = value
                 return value ? .none : .send(.stop)
 
@@ -43,13 +48,16 @@ struct LogcatFeature {
                         while true {
                             try Task.checkCancellation()
                             let message = try await stream.readMessage()
+                            try Task.checkCancellation()
                             switch message.commandType {
                             case .write:
                                 try await stream.sendReady()
+                                try Task.checkCancellation()
                                 let parsed = decoder.consume(message.data)
                                 if !parsed.isEmpty { await send(.received(parsed)) }
                             case .close:
                                 await stream.acknowledgeRemoteClose()
+                                try Task.checkCancellation()
                                 if let last = decoder.finish() { await send(.received([last])) }
                                 await send(.finished)
                                 return
@@ -61,10 +69,10 @@ struct LogcatFeature {
                         try? await stream.close()
                     } catch {
                         try? await stream.close()
-                        await send(.failed(error))
+                        if !Task.isCancelled { await send(.failed(error)) }
                     }
                 } catch: { error, send in
-                    await send(.failed(error))
+                    if !Task.isCancelled { await send(.failed(error)) }
                 }
                 .cancellable(id: CancelID.stream, cancelInFlight: true)
 

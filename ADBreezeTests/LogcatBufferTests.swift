@@ -3,6 +3,43 @@ import XCTest
 @testable import ADBreeze
 
 final class LogcatBufferTests: XCTestCase {
+    func testExportUsesOnlyTheSelectedProcessAndTagAtSnapshotTime() {
+        let rows = ["42 10 E Net: 中文", "142 10 E Net: hidden", "42 10 E Network: hidden", "42 10 I Net: hidden"]
+            .compactMap { LogEntry.parse("08-16 12:30:15.123 " + $0) }
+        var buffer = LogcatBuffer()
+        buffer.append(rows)
+        buffer.setFilter(LogcatFilter(levels: [.error, .fatal], processID: "42", exactTag: "Net"))
+        let snapshot = LogcatSnapshot(rows: buffer.visible)
+        buffer.append(rows)
+        XCTAssertEqual(buffer.visible.count, 2)
+        buffer.clear()
+        XCTAssertEqual(String(decoding: snapshot.encoded(), as: UTF8.self), "08-16 12:30:15.123 42 10 E Net: 中文\n")
+    }
+
+    func testUnstructuredLogTextIsPreservedInExport() {
+        let message = "long unstructured line with many words and spaces"
+        XCTAssertEqual(LogEntry.parse(message)?.logLine, message)
+    }
+
+    func testTextBudgetEvictsOldMatchesAndResets() {
+        var buffer = LogcatBuffer()
+        let large = String(repeating: "网", count: 20_000)
+        let rows = (0..<160).map { index in
+            LogEntry(timestamp: "", pid: "1", tid: "", level: .info, tag: index % 3 == 0 ? "Focus" : "Other", message: large)
+        }
+        buffer.setFilter(LogcatFilter(exactTag: "Focus"))
+        buffer.append(Array(rows.prefix(100)))
+        buffer.append(Array(rows.dropFirst(100)))
+        XCTAssertTrue(buffer.hasTrimmed)
+        XCTAssertTrue(buffer.textBytes <= LogcatBuffer.byteLimit)
+        XCTAssertTrue(buffer.textBytes + rows[0].textBytes > LogcatBuffer.byteLimit)
+        XCTAssertEqual(buffer.entries, Array(rows.suffix(buffer.entries.count)))
+        XCTAssertEqual(buffer.visible, buffer.entries.filter { $0.tag == "Focus" })
+        buffer.clear()
+        XCTAssertEqual(buffer.textBytes, 0)
+        XCTAssertEqual(buffer.hasTrimmed, false)
+    }
+
     func testDecodesUTF8AcrossPacketsAndFlushesOnlyOnce() {
         var decoder = LogcatLineDecoder()
         let first = Data("--- beginning of main\r\n08-16 12:30:15.123  123  456 E Net: 中文".utf8)

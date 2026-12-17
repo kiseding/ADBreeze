@@ -66,6 +66,9 @@
 "Rescan" = "重新查找";
 "Pairing only" = "仅可配对";
 "Close the code dialog on Android. Use Nearby or enter the connection port in Saved." = "关闭 Android 配对码弹窗，在「附近设备」中连接，或在「已保存」中填写无线调试主页的连接端口。";
+"Close the code dialog on Android. Enter the port next to this IP on the Wireless debugging screen." = "关闭 Android 配对码弹窗，在「无线调试」主页找到下方 IP 地址，输入它后面的连接端口。";
+"Another device is advertising at this address. Check the address on Android." = "这个地址上发现了另一台设备，请核对 Android 上的地址。";
+"Enter a port from 1 to 65535." = "请输入 1 至 65535 之间的端口号。";
 "Back to devices" = "返回设备列表";
 "Wireless debugging discovery is unavailable: %@. Check Wi-Fi and Local Network access, then tap Rescan." = "无线调试发现暂不可用（%@）。请检查 Wi-Fi 和本地网络权限，然后点「重新查找」。";
 "Device discovery stopped unexpectedly. Tap Rescan to try again." = "设备发现意外中断，请点「重新查找」。";
@@ -129,7 +132,13 @@
 
 "Empty directory" = "空目录";
 "No file session" = "还没有文件会话";
-"This folder has nothing you can see, or the filter hid every name." = "这个目录是空的，或是筛选把所有名称都隐藏了。";
+"No visible files in this folder." = "此目录下没有可见文件。";
+"No matching names" = "没有匹配的文件或文件夹";
+"Sort by" = "排序方式";
+"Sort and shortcuts" = "排序与快捷目录";
+"Newest first" = "最近修改优先";
+"Largest first" = "大文件优先";
+"Copy path" = "复制路径";
 "Connect a device to browse, upload, and pull files." = "连接设备后即可浏览、上传和拉取文件。";
 "Delete" = "删除";
 "Rename" = "重命名";
@@ -168,7 +177,20 @@
 "Lines show up as logcat writes them. Threadtime format is parsed into level, tag, and message." = "日志会随着 logcat 写入而出现。threadtime 格式会拆成级别、标签和内容。";
 "Start capture after the device is connected." = "设备连接后即可开始抓取。";
 "Start" = "开始";
-"Filter tag or message" = "筛选标签或内容";
+"Filter by tag, message or PID" = "筛选标签、内容或 PID";
+"Follow" = "自动跟随";
+"Follow paused" = "已暂停跟随";
+"Toggle auto-scroll without stopping capture." = "切换自动滚动，不会停止抓取日志。";
+"Filters and export" = "筛选与导出";
+"Errors and crashes" = "仅错误和致命错误";
+"Warnings and above" = "警告及以上";
+"Reset filters" = "重置筛选";
+"Reset filters to see all retained lines." = "重置筛选可查看保留的全部日志。";
+"Export filtered log (.txt)" = "导出筛选结果（.txt）";
+"Older lines removed · 5,000 lines or 8 MiB of text" = "已移除较早日志，最多保留 5,000 行或 8 MiB 文本";
+"Filter this process" = "仅看此进程";
+"Filter this tag" = "仅看此标签";
+"Copy line" = "复制整行";
 "log" = "日志";
 
 "Capture" = "截取";
