@@ -26,4 +26,4 @@ ADBreeze includes open-source Swift libraries listed inside the app under Open S
 
 ## Support
 
-Report a privacy or support issue at <https://github.com/kiseding/iadb-ui/issues>.
+Report a privacy or support issue at <https://github.com/kiseding/ADBreeze/issues>.

@@ -1,6 +1,6 @@
 # ADBreeze Support
 
-Open a support request in [GitHub Issues](https://github.com/kiseding/iadb-ui/issues).
+Open a support request in [GitHub Issues](https://github.com/kiseding/ADBreeze/issues).
 
 Include:
 
