@@ -4,7 +4,30 @@ import Foundation
 struct AppInfo: Identifiable, Hashable {
     var id: String { packageName }
     let packageName: String
+    let displayName: String?
 
+    init(packageName: String, displayName: String? = nil) {
+        self.packageName = packageName
+        let cleaned = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .newlines).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.displayName = cleaned.flatMap { $0.isEmpty || $0 == packageName ? nil : $0 }
+    }
+
+    var title: String { displayName ?? packageName }
+
+    static func parseList(_ output: String) -> [AppInfo] {
+        var applications: [String: AppInfo] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard fields.count == 2 else { continue }
+            let package = String(fields[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard package.range(of: #"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$"#, options: .regularExpression) != nil else { continue }
+            let label = String(fields[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            applications[package] = AppInfo(packageName: package, displayName: label)
+        }
+        return applications.values.sorted { $0.packageName < $1.packageName }
+    }
 }
 
 /// Represents a logcat log entry

@@ -116,6 +116,13 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertFalse(LocalNetworkProbe.isSameSubnet("192.168.43", "192.168.43.1"))
     }
 
+    func testCandidateHostsRespectNarrowSubnetsAndWiderGatewayPrefixes() {
+        let hosts = LocalNetworkProbe.candidateHosts(address: "10.42.9.130", prefixLength: 30)
+        XCTAssertEqual(hosts, ["10.42.9.129"])
+        XCTAssertTrue(LocalNetworkProbe.isSameSubnet("10.42.9.130", "10.42.8.2", prefixLength: 23))
+        XCTAssertFalse(LocalNetworkProbe.isSameSubnet("10.42.9.130", "10.42.10.2", prefixLength: 23))
+    }
+
     func testProbeTargetsPreferRememberedEndpoints() {
         let remembered = DiscoveryEndpoint(host: "192.168.43.1", port: 37_123)
         let targets = LocalNetworkProbe.probeTargets(
@@ -158,6 +165,19 @@ final class DiscoveryTests: XCTestCase {
         )
 
         XCTAssertEqual(targets.first, DiscoveryEndpoint(host: "192.168.43.254", port: 5_555))
+    }
+
+    func testProbeTargetsAcceptGatewayAcrossOctetBoundaryOnWiderSubnet() {
+        let targets = LocalNetworkProbe.probeTargets(
+            address: "10.42.9.130",
+            gateway: "10.42.8.1",
+            neighbours: [],
+            known: [],
+            limit: 1,
+            prefixLength: 23
+        )
+
+        XCTAssertEqual(targets, [DiscoveryEndpoint(host: "10.42.8.1", port: 5_555)])
     }
 
     /// A phone hosted hotspot makes the phone itself the gateway. Probing it

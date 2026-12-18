@@ -18,7 +18,7 @@ final class AppsInstallTests: XCTestCase {
                 command.withValue { $0 = value }
                 return ""
             }
-            $0.adbClient.listPackages = { _ in [] }
+            $0.adbClient.listApplications = { _ in [] }
         }
     }
 

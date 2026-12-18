@@ -41,25 +41,46 @@ enum LocalNetworkProbe {
         return nil
     }
 
-    /// Usable hosts in the /24 around `address`, lowest first.
+    /// Prefix length assigned to the Wi-Fi interface by DHCP.
+    static func wifiIPv4PrefixLength() -> Int? {
+        var addresses: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&addresses) == 0, let first = addresses else { return nil }
+        defer { freeifaddrs(addresses) }
+
+        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let flags = Int32(bitPattern: pointer.pointee.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+                  let name = pointer.pointee.ifa_name,
+                  String(cString: name) == "en0",
+                  let address = pointer.pointee.ifa_addr,
+                  address.pointee.sa_family == UInt8(AF_INET),
+                  let mask = pointer.pointee.ifa_netmask else { continue }
+            let networkMask = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            let bits = UInt32(bigEndian: networkMask)
+            let prefix = bits.nonzeroBitCount
+            guard (1...32).contains(prefix), bits == (UInt32.max << (32 - prefix)) else { continue }
+            return prefix
+        }
+        return nil
+    }
+
+    /// Preserve the original /24 ordering and bound discovery to one /24 at most.
     ///
-    /// Tethering always hands out a /24 (or a smaller slice inside one), so the
-    /// list stays bounded at 254 entries. This is the fallback for when neither
-    /// the gateway nor ARP produced a candidate; it deliberately does not try to
-    /// put the gateway first, because that address is read for real elsewhere
-    /// and this ordering would otherwise bury it behind a wrong guess.
+    /// Reads the interface netmask when possible. The /24 default matches the
+    /// usual hotspot subnet while still allowing narrower or wider LANs. This
+    /// is the fallback for when neither the gateway nor ARP produced a
+    /// candidate; the gateway is read separately and gets an earlier probe.
     /// The phone's own address is skipped because adbd never listens there.
-    static func candidateHosts(address: String, limit: Int = 254) -> [String] {
-        let octets = address.split(separator: ".").compactMap { UInt8($0) }
-        guard octets.count == 4, limit > 0 else { return [] }
-        let selfHost = Int(octets[3])
-        let prefix = "\(octets[0]).\(octets[1]).\(octets[2])"
+    static func candidateHosts(address: String, limit: Int = 254, prefixLength: Int = 24) -> [String] {
+        guard let addressValue = ipv4Value(address), limit > 0, (1...32).contains(prefixLength) else { return [] }
+        let mask = UInt32.max << (32 - max(prefixLength, 24))
+        let network = addressValue & mask
+        let broadcast = network | ~mask
+        guard broadcast - network > 1 else { return [] }
 
         var hosts: [String] = []
-        hosts.reserveCapacity(254)
-        for host in 1...254 {
-            guard host != selfHost else { continue }
-            hosts.append("\(prefix).\(host)")
+        for value in (network + 1)..<broadcast where value != addressValue {
+            hosts.append("\((value >> 24) & 255).\((value >> 16) & 255).\((value >> 8) & 255).\(value & 255)")
             if hosts.count == limit { break }
         }
         return hosts
@@ -88,7 +109,8 @@ enum LocalNetworkProbe {
         gateway: String?,
         neighbours: [String],
         known: [DiscoveryEndpoint],
-        limit: Int = 16
+        limit: Int = 16,
+        prefixLength: Int = 24
     ) -> [DiscoveryEndpoint] {
         guard limit > 0 else { return [] }
         var targets: [DiscoveryEndpoint] = []
@@ -114,43 +136,51 @@ enum LocalNetworkProbe {
         }
         // Same-subnet only: with a VPN up, the default route points at the
         // tunnel and dialling it would be a wasted timeout on every scan.
-        if let gateway, isSameSubnet(address, gateway) {
+        if let gateway, isSameSubnet(address, gateway, prefixLength: prefixLength) {
             append(gateway)
         }
         for host in neighbours {
             append(host)
         }
-        for host in candidateHosts(address: address, limit: limit) {
+        for host in candidateHosts(address: address, limit: limit, prefixLength: prefixLength) {
             append(host)
         }
         return targets
     }
 
-    /// Every usable host in the /24, on the ADB port.
+    /// Nearby hosts in the current interface subnet, on the ADB port.
     ///
     /// Used as the last resort when neither Bonjour, SSDP, nor the gateway
     /// neighbourhood found anything. A head unit is not required to take the
     /// first address its own DHCP server hands out — one was observed on
     /// `.155` — so the cheap pass alone is not enough.
-    static func probeSweep(address: String) -> [DiscoveryEndpoint] {
-        candidateHosts(address: address, limit: 254).map {
+    static func probeSweep(address: String, prefixLength: Int = 24) -> [DiscoveryEndpoint] {
+        candidateHosts(address: address, prefixLength: prefixLength).map {
             DiscoveryEndpoint(host: $0, port: adbPort)
         }
     }
 
-    /// True when both addresses are valid IPv4 and sit in the same /24.
+    /// True when both addresses are valid IPv4 and share the interface prefix.
     ///
     /// Both sides must be complete addresses: a three-part string would
     /// otherwise share its first three components with anything underneath it
     /// and be reported as a match.
-    static func isSameSubnet(_ address: String, _ other: String) -> Bool {
-        let left = address.split(separator: ".")
-        let right = other.split(separator: ".")
-        guard left.count == 4, right.count == 4,
-              left.allSatisfy({ UInt8($0) != nil }),
-              right.allSatisfy({ UInt8($0) != nil })
-        else { return false }
-        return left.prefix(3).elementsEqual(right.prefix(3))
+    static func isSameSubnet(_ address: String, _ other: String, prefixLength: Int = 24) -> Bool {
+        guard (1...32).contains(prefixLength), let left = ipv4Value(address),
+              let right = ipv4Value(other) else { return false }
+        let mask = UInt32.max << (32 - prefixLength)
+        return (left & mask) == (right & mask)
+    }
+
+    private static func ipv4Value(_ address: String) -> UInt32? {
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var value: UInt32 = 0
+        for part in parts {
+            guard let octet = UInt8(part) else { return nil }
+            value = (value << 8) | UInt32(octet)
+        }
+        return value
     }
 
     /// Opens a TCP connection and reports whether the port accepted it.

@@ -10,9 +10,16 @@ final class BusinessFeatureTests: XCTestCase {
         state.isLoading = true
         let store = TestStore(initialState: state) { AppsFeature() }
 
-        await store.send(.loaded(.success(["z.package", "a.package", "z.package"]))) {
+        await store.send(.loaded(.success([
+            AppInfo(packageName: "z.package", displayName: "Zulu"),
+            AppInfo(packageName: "a.package", displayName: "Alpha"),
+            AppInfo(packageName: "z.package", displayName: "Duplicate")
+        ]))) {
             $0.isLoading = false
-            $0.apps = [AppInfo(packageName: "a.package"), AppInfo(packageName: "z.package")]
+            $0.apps = [
+                AppInfo(packageName: "a.package", displayName: "Alpha"),
+                AppInfo(packageName: "z.package", displayName: "Duplicate")
+            ]
         }
     }
 
@@ -84,7 +91,7 @@ final class BusinessFeatureTests: XCTestCase {
         var apps = AppsFeature.State()
         apps.isConnected = true
         apps.grantsPermissions = false
-        apps.apps = [AppInfo(packageName: "example")]
+        apps.apps = [AppInfo(packageName: "example", displayName: "Example")]
         let appStore = TestStore(initialState: apps) { AppsFeature() }
         await appStore.send(.setConnected(false)) {
             $0.isConnected = false

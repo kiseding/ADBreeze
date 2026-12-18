@@ -2,6 +2,28 @@ import XCTest
 @testable import ADBreeze
 
 final class AppInfoTests: XCTestCase {
+    func testApplicationListUsesLabelsAndKeepsPackageIdentifiers() {
+        let apps = AppInfo.parseList("""
+        com.maps.app\tMaps
+        com.empty.app\t
+        com.maps.app\tMaps
+        invalid package\tBroken
+        .missing.segment\tBroken
+        """)
+
+        XCTAssertEqual(apps, [
+            AppInfo(packageName: "com.empty.app"),
+            AppInfo(packageName: "com.maps.app", displayName: "Maps")
+        ])
+        XCTAssertEqual(apps[1].title, "Maps")
+        XCTAssertEqual(apps[1].packageName, "com.maps.app")
+    }
+
+    func testAppLabelCannotInjectLinesOrReplaceTheFallbackName() {
+        XCTAssertEqual(AppInfo(packageName: "com.demo", displayName: "\nMaps\nOther").title, "Maps")
+        XCTAssertEqual(AppInfo(packageName: "com.demo", displayName: "com.demo").title, "com.demo")
+    }
+
     func testAppVersionMatchesReleaseTag() {
         XCTAssertEqual(AppVersion.display("0.1.0"), "v0.1")
         XCTAssertEqual(AppVersion.display("0.1"), "v0.1")

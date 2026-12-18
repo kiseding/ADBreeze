@@ -2,6 +2,10 @@ import ComposableArchitecture
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension UTType {
+    static let androidPackage = UTType(importedAs: "com.android.package-archive", conformingTo: .data)
+}
+
 struct AppsView: View {
     @Bindable var store: StoreOf<AppFeature>
     @State private var query = ""
@@ -26,10 +30,20 @@ struct AppsView: View {
                 List {
                     ForEach(apps) { app in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(app.packageName)
-                                .font(.subheadline.monospaced())
-                                .foregroundStyle(Theme.cream)
-                                .textSelection(.enabled)
+                            VStack(alignment: .leading, spacing: 3) {
+                                if let name = app.displayName {
+                                    Text(verbatim: name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Theme.cream)
+                                        .lineLimit(1)
+                                }
+                                Text(verbatim: app.packageName)
+                                    .font(app.displayName == nil ? .subheadline.monospaced() : .caption.monospaced())
+                                    .foregroundStyle(app.displayName == nil ? Theme.cream : Theme.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                            }
                             HStack(spacing: 8) {
                                 mini("Launch", "play.fill") { store.send(.apps(.launch(app.packageName))) }
                                 mini("Stop", "stop.fill") { store.send(.apps(.forceStop(app.packageName))) }
@@ -39,6 +53,7 @@ struct AppsView: View {
                                 }
                             }
                             .disabled(!store.apps.canStartRequest)
+                            .frame(maxWidth: .infinity)
                         }
                         .padding(.vertical, 6)
                         .listRowBackground(Theme.panel)
@@ -100,7 +115,7 @@ struct AppsView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(Theme.tertiary)
-                TextField("Filter packages", text: $query)
+                TextField("Filter app names and packages", text: $query)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .foregroundStyle(Theme.cream)
@@ -157,33 +172,41 @@ struct AppsView: View {
 
     private var visibleApps: [AppInfo] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if showSystem && needle.isEmpty { return store.apps.apps }
-        return store.apps.apps.filter { app in
+        let eligible = showSystem ? store.apps.apps : store.apps.apps.filter { app in
             let isSystem = app.packageName == "android"
                 || app.packageName.hasPrefix("android.")
                 || app.packageName.hasPrefix("com.android.")
-            return (showSystem || !isSystem) && (needle.isEmpty || app.packageName.localizedCaseInsensitiveContains(needle))
+            return !isSystem
+        }
+        guard !needle.isEmpty else { return eligible }
+        return eligible.filter {
+            $0.packageName.localizedCaseInsensitiveContains(needle)
+                || $0.title.localizedCaseInsensitiveContains(needle)
         }
     }
 
     private func mini(_ title: String, _ symbol: String, danger: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol)
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .frame(width: 16)
+                Text(title.ui)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(danger ? Theme.danger : Theme.cream)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .padding(.horizontal, 5)
                 .background(Theme.raised, in: Capsule())
         }
+        .accessibilityLabel(title.ui)
         .buttonStyle(.plain)
     }
 
     private var apkTypes: [UTType] {
-        var types: [UTType] = [.item, .data, .archive, .zip]
-        if let apk = UTType(filenameExtension: "apk") {
-            types.insert(apk, at: 0)
-        }
-        return types
+        [.androidPackage, .data]
     }
 
     private func importPackage(_ result: Result<URL, Error>) {
@@ -195,7 +218,7 @@ struct AppsView: View {
             localError = error.localizedDescription
         case .success(let url):
             guard url.pathExtension.lowercased() == "apk" else {
-                localError = "Choose an .apk file."
+                localError = String(localized: "Choose an .apk file.")
                 return
             }
             localError = nil

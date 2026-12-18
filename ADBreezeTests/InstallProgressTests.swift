@@ -90,7 +90,7 @@ final class InstallProgressTests: XCTestCase {
         state.isInstalling = true
         state.installProgress = InstallProgress(fileName: "demo.apk", phase: .installing)
         let store = TestStore(initialState: state) { AppsFeature() } withDependencies: {
-            $0.adbClient.listPackages = { _ in [] }
+            $0.adbClient.listApplications = { _ in [] }
         }
 
         await store.send(.installFinished(.success(()))) {

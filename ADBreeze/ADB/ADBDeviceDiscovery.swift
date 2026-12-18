@@ -472,6 +472,9 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             yield(.networkChanged, runID: runID)
             restartBrowsers(runID: runID, networkChanged: true)
         }
+        // Bonjour is only one discovery channel. Schedule the unicast and
+        // subnet fallbacks on the initial ready path too: Bonjour multicast can
+        // be filtered while unicast still works on some access points.
         scheduleGatewayProbe(runID: runID, delay: 0.1)
         scheduleSSDP(runID: runID, delay: 0.2)
         scheduleDirectProbe(runID: runID, delay: 0.6)
@@ -524,7 +527,11 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     /// marketing name, which mDNS never exposes.
     private func probeSSDP(runID: UUID) async {
         guard let address = LocalNetworkProbe.wifiIPv4Address() else { return }
-        let hosts = LocalNetworkProbe.candidateHosts(address: address, limit: 254)
+        let hosts = LocalNetworkProbe.candidateHosts(
+            address: address,
+            limit: 254,
+            prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
+        )
         guard !hosts.isEmpty else { return }
 
         // `MX: 2` is the ceiling a device may wait before answering, so the
@@ -592,7 +599,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         // A probe can outlive the network it started on.
         if remembered == nil,
            let address = LocalNetworkProbe.wifiIPv4Address(),
-           !LocalNetworkProbe.isSameSubnet(address, service.host) {
+           !LocalNetworkProbe.isSameSubnet(address, service.host, prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24) {
             releaseState()
             return
         }
@@ -655,7 +662,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
               // never listens on the phone. A VPN makes the default route point
               // at the tunnel, which is not on this subnet at all.
               gateway != address,
-              LocalNetworkProbe.isSameSubnet(address, gateway)
+              LocalNetworkProbe.isSameSubnet(address, gateway, prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24)
         else { return }
 
         guard await LocalNetworkProbe.isReachable(
@@ -710,7 +717,8 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             address: address,
             gateway: gateway,
             neighbours: neighbours,
-            known: known
+            known: known,
+            prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
         )
         guard !targets.isEmpty else { return }
 
@@ -725,13 +733,13 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         )
     }
 
-    /// Sweeps the whole /24, but only after the cheap channels have all had
+    /// Sweeps the subnet, but only after the cheap channels have all had
     /// their turn.
     ///
     /// A head unit is not obliged to take the first address its own DHCP server
     /// hands out — one was observed on `.155` — so the gateway neighbourhood
     /// alone misses real devices. This runs late and only when nothing was
-    /// found, because 253 TCP connects is not something to do on every launch.
+    /// found, because hundreds of TCP connects are not something to do on every launch.
     private func sweepSubnet(runID: UUID) async {
         guard !Task.isCancelled, !hasAnyDevice(runID: runID) else { return }
         guard let address = LocalNetworkProbe.wifiIPv4Address() else { return }
@@ -741,10 +749,11 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
                 address: address,
                 gateway: NetworkRouteTable.defaultGatewayIPv4(),
                 neighbours: NetworkRouteTable.neighbourIPv4Addresses(),
-                known: []
+                known: [],
+                prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
             ).map(\.host)
         )
-        let rest = LocalNetworkProbe.probeSweep(address: address)
+        let rest = LocalNetworkProbe.probeSweep(address: address, prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24)
             .filter { !probed.contains($0.host) }
         guard !rest.isEmpty else { return }
 
@@ -754,7 +763,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
 
     /// Returns the first target that accepts a TCP connection, or `nil`.
     ///
-    /// Bounded concurrency keeps a 253-address sweep from opening hundreds of
+    /// Bounded concurrency keeps a subnet sweep from opening hundreds of
     /// sockets at once, which iOS throttles hard enough to produce false
     /// negatives.
     private func firstReachable(
@@ -816,7 +825,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         // current subnet are only trusted when the app remembers them.
         if !knownEndpoints.contains(endpoint),
            let address = LocalNetworkProbe.wifiIPv4Address(),
-           !LocalNetworkProbe.isSameSubnet(address, endpoint.host) {
+           !LocalNetworkProbe.isSameSubnet(address, endpoint.host, prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24) {
             releaseState()
             return
         }

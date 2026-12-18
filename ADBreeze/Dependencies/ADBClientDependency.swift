@@ -43,6 +43,7 @@ struct ADBClientDependency: Sendable {
     var getBatteryLevel: @Sendable () async throws -> String
     var getDeviceSerial: @Sendable () async throws -> String
     var listPackages: @Sendable (_ includeSystem: Bool) async throws -> [String]
+    var listApplications: @Sendable (_ includeSystem: Bool) async throws -> [AppInfo]
     var uninstallPackage: @Sendable (_ name: String, _ keepData: Bool) async throws -> String
     var forceStopApp: @Sendable (_ name: String) async throws -> Void
     var clearAppData: @Sendable (_ name: String) async throws -> String
@@ -205,6 +206,9 @@ extension ADBClientDependency: DependencyKey {
             listPackages: { includeSystem in
                 try await withClient { try await $0.listPackages(includeSystem: includeSystem) }
             },
+            listApplications: { includeSystem in
+                try await withClient { try await $0.listApplications(includeSystem: includeSystem) }
+            },
             uninstallPackage: { name, keepData in
                 try await withClient { try await $0.uninstallPackage(name, keepData: keepData) }
             },
@@ -267,6 +271,7 @@ extension ADBClientDependency: DependencyKey {
             getBatteryLevel: unimplemented("ADBClientDependency.getBatteryLevel"),
             getDeviceSerial: unimplemented("ADBClientDependency.getDeviceSerial"),
             listPackages: unimplemented("ADBClientDependency.listPackages"),
+            listApplications: unimplemented("ADBClientDependency.listApplications"),
             uninstallPackage: unimplemented("ADBClientDependency.uninstallPackage"),
             forceStopApp: unimplemented("ADBClientDependency.forceStopApp"),
             clearAppData: unimplemented("ADBClientDependency.clearAppData"),

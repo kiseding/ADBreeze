@@ -371,6 +371,32 @@ extension ADBClient {
             .sorted()
     }
 
+    /// Reads installed packages together with app labels when Android exposes
+    /// them through aapt or its package-manager diagnostics.
+    func listApplications(includeSystem: Bool = false) async throws -> [AppInfo] {
+        let flag = includeSystem ? "" : "-3"
+        let output = try await shell("""
+        pm list packages -f \(flag) | sed -n 's/^package://p' | while IFS= read -r entry; do
+          package=${entry##*=}
+          apk=${entry%=*}
+          label=''
+          if [ -n "$apk" ] && command -v aapt >/dev/null 2>&1; then
+            label=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^application-label:'//p" | head -n 1 | sed "s/'$//")
+          fi
+          if [ -z "$label" ]; then
+            label=$(dumpsys package "$package" 2>/dev/null | sed -n \
+              -e 's/^[[:space:]]*Application Label:[[:space:]]*//p' \
+              -e 's/.*nonLocalizedLabel=//p' | head -n 1)
+            case "$label" in null*) label='' ;; esac
+            label=${label% labelRes=*}
+            label=${label% icon=*}
+          fi
+          printf '%s\\t%s\\n' "$package" "$label"
+        done
+        """)
+        return AppInfo.parseList(output)
+    }
+
     func uninstallPackage(_ packageName: String, keepData: Bool = false) async throws -> String {
         let flag = keepData ? "-k " : ""
         return try await shell("pm uninstall \(flag)\(adbShellQuote(packageName))")

@@ -23,7 +23,7 @@ struct AppsFeature {
     enum Action {
         case setConnected(Bool)
         case load
-        case loaded(Result<[String], Error>)
+        case loaded(Result<[AppInfo], Error>)
         case uninstall(String)
         case forceStop(String)
         case clearData(String)
@@ -57,7 +57,7 @@ struct AppsFeature {
                 state.errorMessage = nil
                 return .run { send in
                     do {
-                        await send(.loaded(.success(try await adbClient.listPackages(true))))
+                        await send(.loaded(.success(try await adbClient.listApplications(true))))
                     } catch {
                         await send(.loaded(.failure(error)))
                     }
@@ -66,7 +66,9 @@ struct AppsFeature {
 
             case .loaded(.success(let packages)):
                 state.isLoading = false
-                state.apps = Set(packages).sorted().map { AppInfo(packageName: $0) }
+                var unique: [String: AppInfo] = [:]
+                for app in packages { unique[app.packageName] = app }
+                state.apps = unique.values.sorted { $0.packageName < $1.packageName }
                 clearFinishedInstall(&state)
                 return .none
 

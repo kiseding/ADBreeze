@@ -91,7 +91,9 @@
 "Install an APK or pull to refresh the package list." = "安装一个 APK，或下拉刷新应用列表。";
 "Connect a device to list, launch, and install packages." = "连接设备后即可查看、启动和安装应用。";
 "Confirm" = "确认";
-"Filter packages" = "筛选包名";
+"Launch" = "启动";
+"Remove" = "卸载";
+"Filter app names and packages" = "筛选应用名或包名";
 "System packages" = "系统应用";
 "Install APK" = "安装 APK";
 "Install" = "安装";
