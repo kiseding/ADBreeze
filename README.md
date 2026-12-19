@@ -4,7 +4,7 @@ Native iOS app for Android wireless debugging. Discover a device on the local ne
 
 ## Features
 
-- Bonjour discovery, SSDP discovery, a gateway probe, ARP-neighbour probing, a
+- Bonjour and unicast mDNS discovery, SSDP, a gateway probe, ARP-neighbour probing, a
   direct subnet sweep, manual host/port connect, pairing codes, and saved devices
 - Device properties, battery, and reboot (system, recovery, bootloader)
 - Package list, launch, force-stop, clear data, uninstall, and APK install with live upload progress
@@ -17,7 +17,9 @@ Native iOS app for Android wireless debugging. Discover a device on the local ne
 
 Join your Android device's hotspot, allow Local Network access, and open **Devices**. The local IP shown here belongs to the iPhone or iPad. A hotspot can work without Internet access. Check that Android still has Wireless debugging enabled after the network change.
 
-Keep **Pair device with pairing code** open on Android during first-time pairing. After pairing, tap **Connect** when the matching service appears. If the hotspot filters Bonjour, close the code dialog on Android and enter the connection port directly on the pairing success screen. Check that the IP matches the main Wireless debugging screen. If it changed, use **Manual connect** with the new IP and port. The code dialog uses a temporary port. Use 5555 only if your device is explicitly configured for it.
+On dual-band hotspots (**Both**), multicast Bonjour announcements may be filtered. ADBreeze also asks the Wi-Fi gateway and a few nearby addresses directly for Android's current connection and pairing ports. Allow several seconds after joining the hotspot. Some Android builds do not publish wireless debugging on the hotspot interface at all.
+
+Keep **Pair device with pairing code** open on Android during first-time pairing. After pairing, tap **Connect** when the matching service appears. If discovery stays empty, close the code dialog on Android and enter the connection port directly on the pairing success screen. Check that the IP matches the main Wireless debugging screen. If it changed, use **Manual connect** with the new IP and port. The code dialog uses a temporary port. Use 5555 only if your device is explicitly configured for it.
 
 Returning from Settings resumes discovery unless you tapped **Pause**. Tap **Scan** or pull down to resume. Older saved records need a successful connection before their last port is offered again.
 

@@ -2,13 +2,12 @@ import Foundation
 import Network
 
 final class ADBDeviceDiscovery: @unchecked Sendable {
-    private enum BrowserKind: Hashable {
-        case connect
-        case pairing
-    }
+    private typealias BrowserKind = ADBServiceKind
 
     private var connectBrowser: NWBrowser?
     private var pairingBrowser: NWBrowser?
+    private var unicastBrowser: UnicastServiceBrowser?
+    private var unicastGeneration: UUID?
     private var pathMonitor: NWPathMonitor?
     private var probeTask: Task<Void, Never>?
     private var gatewayTask: Task<Void, Never>?
@@ -20,11 +19,10 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.iadb.discovery")
     private var resolvers: [BrowserKind: [String: BonjourResolver]] = [:]
 
-    /// Резолвленные connect-сервисы: [host: DiscoveredDevice]
-    private var connectDevices: [String: DiscoveredDevice] = [:]
+    private var bonjour = WirelessServices()
+    private var unicast = WirelessServices()
     /// Hosts found by a direct TCP probe, with the channel that found them.
     private var directEndpoints: [String: ProbeRecord] = [:]
-    private var pairingServices: [String: WirelessService] = [:]
     /// SSDP responders by host. Holds the marketing name of the device, which
     /// mDNS never provides.
     private var ssdpServices: [String: SSDPService] = [:]
@@ -46,6 +44,8 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     private var activeRunID: UUID?
     private var readyBrowsers: Set<BrowserKind> = []
     private var lastPathSignature: WirelessPath?
+    private var wifiGateway: String?
+    private var wifiPrefix = 24
     private let lifecycleLock = NSLock()
     private var restartAttempts = 0
 
@@ -66,9 +66,8 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             self.knownEndpoints = known
             self.knownNames = knownNames
             self.activeContinuation = continuation
-            self.connectDevices.removeAll()
+            self.bonjour = WirelessServices()
             self.directEndpoints.removeAll()
-            self.pairingServices.removeAll()
             self.ssdpServices.removeAll()
             self.readyBrowsers.removeAll()
             self.lastPathSignature = nil
@@ -100,6 +99,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         readyBrowsers.removeAll()
         let connectBrowser = connectBrowser
         let pairingBrowser = pairingBrowser
+        let unicastBrowser = unicastBrowser
         let monitor = pathMonitor
         let probe = probeTask
         let gateway = gatewayTask
@@ -109,6 +109,11 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         let sweep = sweepTask
         self.connectBrowser = nil
         self.pairingBrowser = nil
+        self.unicastBrowser = nil
+        unicastGeneration = nil
+        unicast = WirelessServices()
+        wifiGateway = nil
+        wifiPrefix = 24
         pathMonitor = nil
         probeTask = nil
         gatewayTask = nil
@@ -122,6 +127,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
 
         connectBrowser?.cancel()
         pairingBrowser?.cancel()
+        unicastBrowser?.cancel()
         monitor?.cancel()
         pending.forEach { $0.cancel() }
         continuation?.finish()
@@ -213,7 +219,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         params.requiredInterfaceType = .wifi
 
         let connectBrowser = NWBrowser(
-            for: .bonjour(type: "_adb-tls-connect._tcp", domain: "local."),
+            for: .bonjour(type: BrowserKind.connect.rawValue, domain: "local."),
             using: params
         )
         connectBrowser.browseResultsChangedHandler = { [weak self, weak connectBrowser] results, _ in
@@ -226,7 +232,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         }
 
         let pairingBrowser = NWBrowser(
-            for: .bonjour(type: "_adb-tls-pairing._tcp", domain: "local."),
+            for: .bonjour(type: BrowserKind.pairing.rawValue, domain: "local."),
             using: params
         )
         pairingBrowser.browseResultsChangedHandler = { [weak self, weak pairingBrowser] results, _ in
@@ -278,9 +284,12 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         connectBrowser = nil
         pairingBrowser = nil
         readyBrowsers.removeAll()
-        connectDevices.removeAll()
-        pairingServices.removeAll()
+        bonjour = WirelessServices()
         if networkChanged {
+            unicastBrowser?.cancel()
+            unicastBrowser = nil
+            unicastGeneration = nil
+            unicast = WirelessServices()
             probeTask?.cancel()
             gatewayTask?.cancel()
             ssdpTask?.cancel()
@@ -429,7 +438,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         monitor.start(queue: queue)
     }
 
-    private func handlePathUpdate(_ path: NWPath, runID: UUID) {
+    private func handlePathUpdate(_ path: NWPath, runID: UUID, verifying: Bool = false) {
         // A local-only Wi-Fi link can have an address without a default route.
         let address = LocalNetworkProbe.wifiIPv4Address()
         let signature = WirelessPath(satisfied: path.status == .satisfied, address: address)
@@ -441,9 +450,11 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             }
             let wasOffline = lastPathSignature == .offline
             lastPathSignature = .offline
+            wifiGateway = nil
+            wifiPrefix = 24
             let continuation = activeContinuation
             releaseState()
-            schedulePathVerification(runID: runID)
+            if !verifying { schedulePathVerification(runID: runID) }
             guard !wasOffline else { return }
             restartBrowsers(runID: runID, networkChanged: true)
             continuation?.yield(.wifi(address: nil))
@@ -454,50 +465,86 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         // Interface names do not change when the phone hops from home Wi-Fi to
         // a head unit hotspot — the address does. That is the signal that the
         // browsers have to start over.
+        let prefix = LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
+        let gateway = address.flatMap { LocalNetworkProbe.wifiGateway(path: path, address: $0, prefixLength: prefix) }
         acquireState()
         guard activeRunID == runID else {
             releaseState()
             return
         }
         let previous = lastPathSignature
+        let changed = previous != signature || gateway != wifiGateway || prefix != wifiPrefix
         lastPathSignature = signature
+        wifiGateway = gateway
+        wifiPrefix = prefix
+        let known = knownEndpoints
         releaseState()
-        yield(.wifi(address: address), runID: runID)
         // Even if the address is unchanged right now, DHCP may still be settling.
-        schedulePathVerification(runID: runID)
-        guard previous != signature else { return }
+        if !verifying { schedulePathVerification(runID: runID) }
+        guard changed else { return }
+        yield(.wifi(address: address), runID: runID)
         if previous == nil {
             startBrowsers(runID: runID)
         } else {
             yield(.networkChanged, runID: runID)
             restartBrowsers(runID: runID, networkChanged: true)
         }
-        // Bonjour is only one discovery channel. Schedule the unicast and
-        // subnet fallbacks on the initial ready path too: Bonjour multicast can
-        // be filtered while unicast still works on some access points.
+        guard let address else { return }
+        let generation = UUID()
+        stateLock.withLock { if activeRunID == runID { unicastGeneration = generation } }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let router = LocalNetworkProbe.gatewayForProbe(gateway, address: address, prefixLength: prefix)
+            let hosts = LocalNetworkProbe.serviceHosts(
+                address: address, prefixLength: prefix, gateway: router, known: known,
+                neighbours: NetworkRouteTable.neighbourIPv4Addresses()
+            )
+            self?.queue.async { [weak self] in
+                self?.startUnicast(hosts: hosts, runID: runID, generation: generation)
+            }
+        }
         scheduleGatewayProbe(runID: runID, delay: 0.1)
         scheduleSSDP(runID: runID, delay: 0.2)
         scheduleDirectProbe(runID: runID, delay: 0.6)
         scheduleSweep(runID: runID, delay: 6)
     }
 
-    /// The address is often assigned a moment after the path turns ready, so a
-    /// single update can miss the subnet switch. Re-check once it settles.
+    /// Hotspot DHCP can finish several seconds after the last Wi-Fi path event.
     private func schedulePathVerification(runID: UUID) {
         acquireState()
         defer { releaseState() }
         guard activeRunID == runID else { return }
         verifyTask?.cancel()
         verifyTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, let self else { return }
-            self.queue.async { [weak self] in
-                guard let self, let monitor = self.stateLock.withLock({ self.pathMonitor }) else { return }
-                let path = monitor.currentPath
-                let snapshot = WirelessPath(satisfied: path.status == .satisfied, address: LocalNetworkProbe.wifiIPv4Address())
-                guard self.stateLock.withLock({ self.activeRunID == runID && self.lastPathSignature != snapshot }) else { return }
-                self.handlePathUpdate(path, runID: runID)
+            for delay in [1, 2, 4, 8, 15] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                self?.queue.async { [weak self] in
+                    guard let self, let monitor = self.stateLock.withLock({ self.pathMonitor }) else { return }
+                    self.handlePathUpdate(monitor.currentPath, runID: runID, verifying: true)
+                }
             }
+        }
+    }
+
+    private func startUnicast(hosts: [String], runID: UUID, generation: UUID) {
+        guard !hosts.isEmpty else { return }
+        let browser = UnicastServiceBrowser(queue: queue, hosts: hosts) { [weak self] sender, services in
+            guard let self else { return }
+            self.acquireState()
+            guard self.activeRunID == runID, self.unicastBrowser === sender else {
+                self.releaseState()
+                return
+            }
+            self.unicast = services
+            let devices = self.mergedDevicesLocked()
+            let continuation = self.activeContinuation
+            self.releaseState()
+            continuation?.yield(.devices(devices))
+        }
+        stateLock.withLock {
+            guard activeRunID == runID, unicastGeneration == generation else { return }
+            unicastBrowser = browser
+            browser.start()
         }
     }
 
@@ -521,10 +568,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
 
     /// Asks every host on the subnet to identify itself over SSDP.
     ///
-    /// This is the only channel that survives an access point which drops
-    /// multicast — a head unit hotspot typically does — because the reply is a
-    /// unicast datagram addressed to this phone. It also carries the device's
-    /// marketing name, which mDNS never exposes.
+    /// The reply is a unicast datagram and may include a marketing name.
     private func probeSSDP(runID: UUID) async {
         guard let address = LocalNetworkProbe.wifiIPv4Address() else { return }
         let hosts = LocalNetworkProbe.candidateHosts(
@@ -605,7 +649,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         }
 
         ssdpServices[service.host] = service
-        if connectDevices[service.host] == nil {
+        if bonjour.connect[service.host] == nil && unicast.connect[service.host] == nil {
             directEndpoints[service.host] = ProbeRecord(port: port, source: .ssdp)
         }
         releaseState()
@@ -657,13 +701,10 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     private func probeGateway(runID: UUID) async {
         guard !hasAnyDevice(runID: runID) else { return }
         guard let address = LocalNetworkProbe.wifiIPv4Address(),
-              let gateway = NetworkRouteTable.defaultGatewayIPv4(),
-              // A phone hosted hotspot makes the phone the gateway, and adbd
-              // never listens on the phone. A VPN makes the default route point
-              // at the tunnel, which is not on this subnet at all.
-              gateway != address,
-              LocalNetworkProbe.isSameSubnet(address, gateway, prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24)
-        else { return }
+              let gateway = LocalNetworkProbe.gatewayForProbe(
+                stateLock.withLock { wifiGateway }, address: address,
+                prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
+              ) else { return }
 
         guard await LocalNetworkProbe.isReachable(
             host: gateway,
@@ -707,10 +748,10 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         let known = knownEndpoints
         releaseState()
 
-        // Both shortcuts are read fresh for every attempt: a hotspot can come up
-        // and go down between two probes, and a stale gateway is worse than no
-        // gateway because it costs a full connect timeout.
-        let gateway = NetworkRouteTable.defaultGatewayIPv4()
+        let gateway = LocalNetworkProbe.gatewayForProbe(
+            stateLock.withLock { wifiGateway }, address: address,
+            prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
+        )
         let neighbours = NetworkRouteTable.neighbourIPv4Addresses()
 
         let targets = LocalNetworkProbe.probeTargets(
@@ -744,21 +785,15 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         guard !Task.isCancelled, !hasAnyDevice(runID: runID) else { return }
         guard let address = LocalNetworkProbe.wifiIPv4Address() else { return }
 
-        let probed = Set(
-            LocalNetworkProbe.probeTargets(
-                address: address,
-                gateway: NetworkRouteTable.defaultGatewayIPv4(),
-                neighbours: NetworkRouteTable.neighbourIPv4Addresses(),
-                known: [],
-                prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
-            ).map(\.host)
+        // DHCP, local network authorization or adbd can finish after the first
+        // attempt. Retry the gateway even when it lies outside the bounded /24.
+        let prefix = LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24
+        let gateway = LocalNetworkProbe.gatewayForProbe(
+            stateLock.withLock { wifiGateway }, address: address, prefixLength: prefix
         )
-        let rest = LocalNetworkProbe.probeSweep(address: address, prefixLength: LocalNetworkProbe.wifiIPv4PrefixLength() ?? 24)
-            .filter { !probed.contains($0.host) }
-        guard !rest.isEmpty else { return }
-
-        guard let found = await firstReachable(rest), !Task.isCancelled else { return }
-        adopt(endpoint: found, runID: runID)
+        let targets = LocalNetworkProbe.probeSweep(address: address, prefixLength: prefix, gateway: gateway)
+        guard let found = await firstReachable(targets), !Task.isCancelled else { return }
+        adopt(endpoint: found, runID: runID, source: found.host == gateway ? .gateway : .probe)
     }
 
     /// Returns the first target that accepts a TCP connection, or `nil`.
@@ -803,7 +838,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         acquireState()
         defer { releaseState() }
         guard activeRunID == runID else { return true }
-        return !(connectDevices.isEmpty && directEndpoints.isEmpty)
+        return !(bonjour.connect.isEmpty && unicast.connect.isEmpty && directEndpoints.isEmpty)
     }
 
     private func adopt(
@@ -813,7 +848,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     ) {
         acquireState()
         guard activeRunID == runID, !Task.isCancelled, lastPathSignature != .offline,
-              connectDevices[endpoint.host] == nil,
+              bonjour.connect[endpoint.host] == nil, unicast.connect[endpoint.host] == nil,
               // SSDP and the sweep both run at launch. Whoever lands first owns
               // the port: an SSDP hit may already carry the remembered
               // wireless-debugging port, which a plain 5555 probe would undo.
@@ -870,9 +905,9 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         }
         let previous = resolvers.updateValue(fresh, forKey: kind)
         if kind == .connect {
-            connectDevices = connectDevices.filter { fresh[$0.value.id] != nil }
+            bonjour.connect = bonjour.connect.filter { fresh[$0.value.id] != nil }
         } else {
-            pairingServices = pairingServices.filter { fresh[$0.value.name] != nil }
+            bonjour.pairing = bonjour.pairing.filter { fresh[$0.value.name] != nil }
         }
         let devices = mergedDevicesLocked()
         let continuation = activeContinuation
@@ -890,16 +925,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         }
         // Publish immediately. One unresponsive advertisement should not hold
         // up all the other devices in the snapshot.
-        if kind == .connect {
-            connectDevices = connectDevices.filter { $0.value.id != service.name }
-            connectDevices[service.host] = DiscoveredDevice(
-                id: service.name, name: service.name.hasPrefix("adb-") ? String(service.name.dropFirst(4)) : service.name,
-                host: service.host, port: service.port, isPaired: false, source: .bonjour
-            )
-        } else {
-            pairingServices = pairingServices.filter { $0.value.name != service.name }
-            pairingServices[service.host] = service
-        }
+        bonjour.insert(service, kind: kind)
 
         let devices = mergedDevicesLocked()
         let continuation = activeContinuation
@@ -914,7 +940,8 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     /// service name, but the SSDP friendly name wins on presentation: "KD-55X85J"
     /// beats "adb-3A4F1B2C-9xQz0w" on a card.
     private func mergedDevicesLocked() -> [DiscoveredDevice] {
-        var devices = Array(connectDevices.values)
+        let services = bonjour.includingFallback(unicast)
+        var devices = Array(services.connect.values)
         for index in devices.indices {
             let host = devices[index].host
             if let ssdp = ssdpServices[host], let name = ssdp.displayName {
@@ -923,7 +950,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             }
             devices[index].source = .bonjour
         }
-        for (host, record) in directEndpoints where connectDevices[host] == nil {
+        for (host, record) in directEndpoints where services.connect[host] == nil {
             let ssdp = ssdpServices[host]
             devices.append(
                 DiscoveredDevice(
@@ -939,7 +966,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
                 )
             )
         }
-        return WirelessDiscovery.rows(connect: devices, pairing: pairingServices)
+        return WirelessDiscovery.rows(connect: devices, pairing: services.pairing)
     }
 }
 

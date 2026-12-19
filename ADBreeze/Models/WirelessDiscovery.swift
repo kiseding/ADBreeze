@@ -17,6 +17,40 @@ struct WirelessService: Equatable, Sendable {
     let port: UInt16
 }
 
+/// System Bonjour and direct DNS-SD have independent lifetimes. Deduplicate
+/// the same service on multiple interfaces before merging the two port roles.
+struct WirelessServices: Equatable, Sendable {
+    var connect: [String: DiscoveredDevice] = [:]
+    var pairing: [String: WirelessService] = [:]
+
+    mutating func insert(_ service: WirelessService, kind: ADBServiceKind) {
+        switch kind {
+        case .connect:
+            connect = connect.filter { $0.value.id != service.name }
+            connect[service.host] = DiscoveredDevice(
+                id: service.name, name: service.name.hasPrefix("adb-") ? String(service.name.dropFirst(4)) : service.name,
+                host: service.host, port: service.port, isPaired: false, source: .bonjour
+            )
+        case .pairing:
+            pairing = pairing.filter { $0.value.name != service.name }
+            pairing[service.host] = service
+        }
+    }
+
+    func includingFallback(_ fallback: Self) -> Self {
+        var merged = self
+        let ids = Set(connect.values.map(\.id))
+        let names = Set(pairing.values.map(\.name))
+        for (host, device) in fallback.connect where connect[host] == nil && !ids.contains(device.id) {
+            merged.connect[host] = device
+        }
+        for (host, service) in fallback.pairing where pairing[host] == nil && !names.contains(service.name) {
+            merged.pairing[host] = service
+        }
+        return merged
+    }
+}
+
 enum WirelessDiscovery {
     enum PairingHandoff: Equatable {
         case ready(DiscoveredDevice)

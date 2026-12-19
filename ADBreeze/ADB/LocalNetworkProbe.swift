@@ -90,6 +90,43 @@ enum LocalNetworkProbe {
     /// enabled listen on by default.
     static let adbPort: UInt16 = 5555
 
+    /// A Wi-Fi-specific path can still report the hotspot's gateway while the
+    /// system default route belongs to cellular or a VPN.
+    static func wifiGateway(path: NWPath, address: String, prefixLength: Int) -> String? {
+        let gateways = path.gateways.compactMap { endpoint -> String? in
+            guard case .hostPort(.ipv4(let ip), _) = endpoint else { return nil }
+            return ip.rawValue.map { String($0) }.joined(separator: ".")
+        }
+        return gateways.first {
+            $0 != address && isSameSubnet(address, $0, prefixLength: prefixLength)
+        }
+    }
+
+    /// Keep the expensive BSD routing table lookup off the Bonjour callback queue.
+    static func gatewayForProbe(_ preferred: String?, address: String, prefixLength: Int) -> String? {
+        guard let host = preferred ?? NetworkRouteTable.defaultGatewayIPv4(), host != address,
+              isSameSubnet(address, host, prefixLength: prefixLength) else { return nil }
+        return host
+    }
+
+    /// Limit ongoing DNS-SD queries to the hotspot and a few likely peers.
+    static func serviceHosts(address: String, prefixLength: Int, gateway: String?,
+                             known: [DiscoveryEndpoint], neighbours: [String]) -> [String] {
+        guard (1...30).contains(prefixLength) else { return [] }
+        let mask = UInt32.max << (32 - prefixLength)
+        let first = candidateHosts(address: address, limit: 1, prefixLength: prefixLength)
+        var hosts: [String] = []
+        for host in [gateway].compactMap({ $0 }) + known.map(\.host) + first + neighbours {
+            guard host != address, !hosts.contains(host),
+                  isSameSubnet(address, host, prefixLength: prefixLength),
+                  let value = ipv4Value(host), (1...223).contains(value >> 24), value >> 24 != 127 else { continue }
+            guard value & ~mask != 0, value & ~mask != ~mask else { continue }
+            hosts.append(host)
+            if hosts.count == 8 { break }
+        }
+        return hosts
+    }
+
     /// Targets ordered by how likely each one is to be the head unit.
     ///
     /// The two hotspot topologies need different answers and only one of them
@@ -125,8 +162,8 @@ enum LocalNetworkProbe {
             targets.append(endpoint)
         }
 
-        // A remembered endpoint is the only way back to a device listening on a
-        // random wireless-debugging port. It keeps the first slot, but the
+        // A remembered endpoint can recover a random wireless-debugging port
+        // even if the device no longer advertises it. It keeps the first slot, but the
         // gateway follows immediately because it survives a subnet change and
         // a remembered address does not.
         for endpoint in known {
@@ -154,8 +191,13 @@ enum LocalNetworkProbe {
     /// neighbourhood found anything. A head unit is not required to take the
     /// first address its own DHCP server hands out — one was observed on
     /// `.155` — so the cheap pass alone is not enough.
-    static func probeSweep(address: String, prefixLength: Int = 24) -> [DiscoveryEndpoint] {
-        candidateHosts(address: address, prefixLength: prefixLength).map {
+    static func probeSweep(address: String, prefixLength: Int = 24, gateway: String? = nil) -> [DiscoveryEndpoint] {
+        var hosts = candidateHosts(address: address, prefixLength: prefixLength)
+        if let gateway, gateway != address, isSameSubnet(address, gateway, prefixLength: prefixLength) {
+            hosts.removeAll { $0 == gateway }
+            hosts.insert(gateway, at: 0)
+        }
+        return hosts.map {
             DiscoveryEndpoint(host: $0, port: adbPort)
         }
     }
@@ -186,10 +228,12 @@ enum LocalNetworkProbe {
     /// Opens a TCP connection and reports whether the port accepted it.
     static func isReachable(host: String, port: UInt16, timeout: TimeInterval) async -> Bool {
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return false }
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .wifi
         let connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: endpointPort,
-            using: .tcp
+            using: parameters
         )
 
         return await withCheckedContinuation { continuation in
