@@ -29,7 +29,7 @@ struct AppsFeature {
         case clearData(String)
         case launch(String)
         case mutationFinished(package: String, removesPackage: Bool, Result<Void, Error>)
-        case install(URL)
+        case install(ImportedAPK)
         case installRemote(String)
         case installProgressed(TransferProgress)
         case installUploadFinished
@@ -110,19 +110,18 @@ struct AppsFeature {
                 state.errorMessage = error.localizedDescription
                 return .none
 
-            case .install(let url):
+            case .install(let package):
                 guard state.canStartRequest else { return .none }
                 state.isInstalling = true
                 state.errorMessage = nil
                 state.installProgress = InstallProgress(
-                    fileName: url.lastPathComponent,
+                    fileName: package.url.lastPathComponent,
                     phase: .uploading
                 )
                 let grantsPermissions = state.grantsPermissions
                 return .run { send in
-                    let staged = try ImportStaging.copySecurityScopedFile(url)
-                    defer { ImportStaging.removeCopy(staged) }
-                    try Task.checkCancellation()
+                    defer { package.remove() }
+                    guard !Task.isCancelled else { return }
                     let remotePath = "/data/local/tmp/iadb-install-\(UUID().uuidString).apk"
                     let flags = grantsPermissions ? "-r -g" : "-r"
                     // The SYNC service reports every 64 KiB chunk; the throttle
@@ -134,7 +133,7 @@ struct AppsFeature {
                         await send(.installProgressed(progress))
                     }
                     do {
-                        try await adbClient.pushFileWithProgress(staged, remotePath, 0o644, reporter)
+                        try await adbClient.pushFileWithProgress(package.url, remotePath, 0o644, reporter)
                         try Task.checkCancellation()
                         await send(.installUploadFinished)
                         _ = try await adbClient.shell("pm install \(flags) \(adbShellQuote(remotePath))")
@@ -144,8 +143,6 @@ struct AppsFeature {
                         _ = try? await adbClient.shell("rm -f \(adbShellQuote(remotePath))")
                         await send(.installFinished(.failure(error)))
                     }
-                } catch: { error, send in
-                    await send(.installFinished(.failure(error)))
                 }
                 .cancellable(id: CancelID.request, cancelInFlight: true)
 

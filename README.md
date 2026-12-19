@@ -13,6 +13,10 @@ Native iOS app for Android wireless debugging. Discover a device on the local ne
 - Streaming Logcat with severity presets and text search. Long-press a row to filter by exact PID or tag, then use **…** to export the visible lines to a text file.
 - Screenshot capture and an on-device gallery
 
+## Installing an APK from Files
+
+After connecting, open **Apps → Install APK**. The iOS picker shows all file types so providers that do not recognize Android packages can still offer them. Choose one `.apk` file. iOS imports a temporary copy, and ADBreeze checks the filename before uploading it. Android validates the package during installation. The original stays in Files.
+
 ## Connecting over a hotspot
 
 Join your Android device's hotspot, allow Local Network access, and open **Devices**. The local IP shown here belongs to the iPhone or iPad. A hotspot can work without Internet access. Check that Android still has Wireless debugging enabled after the network change.

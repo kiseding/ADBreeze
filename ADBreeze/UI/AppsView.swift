@@ -1,10 +1,5 @@
 import ComposableArchitecture
 import SwiftUI
-import UniformTypeIdentifiers
-
-extension UTType {
-    static let androidPackage = UTType(importedAs: "com.android.package-archive", conformingTo: .data)
-}
 
 struct AppsView: View {
     @Bindable var store: StoreOf<AppFeature>
@@ -80,8 +75,19 @@ struct AppsView: View {
             guard store.apps.canStartRequest else { return }
             store.send(.apps(.load))
         }
-        .fileImporter(isPresented: $importAPK, allowedContentTypes: apkTypes) { result in
-            importPackage(result)
+        .sheet(isPresented: $importAPK) {
+            APKDocumentPicker { result in
+                importAPK = false
+                switch result {
+                case .success(let package):
+                    localError = nil
+                    store.send(.apps(.install(package)))
+                case .failure(let error):
+                    localError = error.localizedDescription
+                case nil:
+                    break
+                }
+            }
         }
         .confirmationDialog(
             Text((pending?.title ?? "Confirm").ui),
@@ -203,27 +209,6 @@ struct AppsView: View {
         }
         .accessibilityLabel(title.ui)
         .buttonStyle(.plain)
-    }
-
-    private var apkTypes: [UTType] {
-        [.androidPackage, .data]
-    }
-
-    private func importPackage(_ result: Result<URL, Error>) {
-        switch result {
-        case .failure(let error) where (error as? CocoaError)?.code == .userCancelled:
-            // Dismissing the picker is not a failure worth a red banner.
-            break
-        case .failure(let error):
-            localError = error.localizedDescription
-        case .success(let url):
-            guard url.pathExtension.lowercased() == "apk" else {
-                localError = String(localized: "Choose an .apk file.")
-                return
-            }
-            localError = nil
-            store.send(.apps(.install(url)))
-        }
     }
 }
 

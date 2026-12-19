@@ -1,5 +1,48 @@
 import Foundation
 
+/// Owns only a UIDocumentPicker `asCopy: true` result, never an in-place URL.
+/// A rejected action or cancellation before the upload starts also releases it.
+final class ImportedAPK: Sendable {
+    let url: URL
+
+    enum ImportError: LocalizedError {
+        case invalidPackage
+        var errorDescription: String? { String(localized: "Choose an .apk file.") }
+    }
+
+    init(pickerCopy: URL) throws {
+        guard pickerCopy.isFileURL else { throw ImportError.invalidPackage }
+        let files = FileManager.default
+        let inbox = files.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Inbox", isDirectory: true)
+        let path = pickerCopy.resolvingSymlinksInPath().path
+        let isImportedCopy = [files.temporaryDirectory, inbox].compactMap { $0 }.contains {
+            path.hasPrefix($0.resolvingSymlinksInPath().path + "/")
+        }
+        // Leave unexpected provider URLs in place, even on validation failure.
+        guard isImportedCopy else {
+            guard pickerCopy.pathExtension.lowercased() == "apk" else { throw ImportError.invalidPackage }
+            url = try ImportStaging.copySecurityScopedFile(pickerCopy)
+            return
+        }
+        let values = try pickerCopy.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw ImportError.invalidPackage
+        }
+        do {
+            guard pickerCopy.pathExtension.lowercased() == "apk" else { throw ImportError.invalidPackage }
+            url = try ImportStaging.stage(pickerCopy, using: files.moveItem(at:to:))
+        } catch {
+            // The system already imported this file into the app's inbox.
+            try? files.removeItem(at: pickerCopy)
+            throw error
+        }
+    }
+
+    func remove() { ImportStaging.removeCopy(url) }
+    deinit { remove() }
+}
+
 enum ImportStaging {
     private static var root: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("iadb-import", isDirectory: true)
@@ -12,11 +55,15 @@ enum ImportStaging {
         guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw CocoaError(.fileReadUnsupportedScheme)
         }
+        return try stage(url, using: FileManager.default.copyItem(at:to:))
+    }
+
+    fileprivate static func stage(_ url: URL, using transfer: (URL, URL) throws -> Void) throws -> URL {
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let destination = folder.appendingPathComponent(url.lastPathComponent)
         do {
-            try FileManager.default.copyItem(at: url, to: destination)
+            try transfer(url, destination)
             try Task.checkCancellation()
             return destination
         } catch {
