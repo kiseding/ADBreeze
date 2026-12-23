@@ -22,18 +22,26 @@ struct WirelessService: Equatable, Sendable {
 struct WirelessServices: Equatable, Sendable {
     var connect: [String: DiscoveredDevice] = [:]
     var pairing: [String: WirelessService] = [:]
+    var tcp: [String: DiscoveredDevice] = [:]
 
     mutating func insert(_ service: WirelessService, kind: ADBServiceKind) {
+        let displayName = service.name.hasPrefix("adb-") ? String(service.name.dropFirst(4)) : service.name
         switch kind {
         case .connect:
             connect = connect.filter { $0.value.id != service.name }
             connect[service.host] = DiscoveredDevice(
-                id: service.name, name: service.name.hasPrefix("adb-") ? String(service.name.dropFirst(4)) : service.name,
+                id: service.name, name: displayName,
                 host: service.host, port: service.port, isPaired: false, source: .bonjour
             )
         case .pairing:
             pairing = pairing.filter { $0.value.name != service.name }
             pairing[service.host] = service
+        case .tcp:
+            tcp = tcp.filter { $0.value.id != service.name }
+            tcp[service.host] = DiscoveredDevice(
+                id: service.name, name: displayName,
+                host: service.host, port: service.port, isPaired: false, source: .bonjourTCP
+            )
         }
     }
 
@@ -41,13 +49,35 @@ struct WirelessServices: Equatable, Sendable {
         var merged = self
         let ids = Set(connect.values.map(\.id))
         let names = Set(pairing.values.map(\.name))
+        let tcpIDs = Set(tcp.values.map(\.id))
         for (host, device) in fallback.connect where connect[host] == nil && !ids.contains(device.id) {
             merged.connect[host] = device
         }
         for (host, service) in fallback.pairing where pairing[host] == nil && !names.contains(service.name) {
             merged.pairing[host] = service
         }
+        for (host, device) in fallback.tcp where tcp[host] == nil && !tcpIDs.contains(device.id) {
+            merged.tcp[host] = device
+        }
         return merged
+    }
+
+    /// Connectable endpoints keyed by host. TLS wireless debugging wins over
+    /// classic `_adb._tcp` when a device advertises both.
+    var connectableByHost: [String: DiscoveredDevice] {
+        var result = connect
+        for (host, device) in tcp where result[host] == nil {
+            result[host] = device
+        }
+        return result
+    }
+
+    var hasConnectable: Bool {
+        !connect.isEmpty || !tcp.isEmpty
+    }
+
+    func hasConnectable(host: String) -> Bool {
+        connect[host] != nil || tcp[host] != nil
     }
 }
 

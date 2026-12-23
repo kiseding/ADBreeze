@@ -3,6 +3,7 @@ import Foundation
 enum ADBServiceKind: String, CaseIterable, Sendable {
     case connect = "_adb-tls-connect._tcp"
     case pairing = "_adb-tls-pairing._tcp"
+    case tcp = "_adb._tcp"
 
     var labels: [String] { rawValue.split(separator: ".").map(String.init) + ["local"] }
 }

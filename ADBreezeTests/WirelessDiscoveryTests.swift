@@ -102,6 +102,24 @@ final class WirelessDiscoveryTests: XCTestCase {
         XCTAssertEqual(WirelessDiscovery.reconnectTarget(for: saved, nearby: [device]), device)
     }
 
+    func testClassicTCPServiceDoesNotConflictWithTLSPairingOrSavedShortcut() {
+        let tcpRow = DiscoveredDevice(
+            id: "adb-tcp-serial", name: "tcp-serial", host: service.host,
+            port: 5555, isPaired: false, source: .bonjourTCP
+        )
+        // `_adb._tcp` does not carry the paired TLS GUID, so it must neither
+        // trigger an identity conflict nor hijack the TLS handoff port.
+        XCTAssertEqual(handoff("", nearby: [tcpRow]), .enterPort)
+        var expected = device
+        expected.isPaired = true
+        expected.source = .manual
+        XCTAssertEqual(handoff("39001", nearby: [tcpRow]), .ready(expected))
+
+        var saved = PairedDevice(name: "Desk", guid: device.id, lastHost: service.host, lastPort: 39001)
+        saved.hasConnected = true
+        XCTAssertEqual(WirelessDiscovery.reconnectTarget(for: saved, nearby: [tcpRow])?.port, 39001)
+    }
+
     func testOldPairingPortNeedsAConfirmedConnection() throws {
         let old = #"{"id":"10000000-0000-4000-8000-000000000001","name":"Desk","guid":"adb-guid","lastHost":"192.0.2.1","lastPort":37201,"requiresPairing":false}"#
         var record = try JSONDecoder().decode(PairedDevice.self, from: Data(old.utf8))

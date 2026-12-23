@@ -31,6 +31,7 @@
 "Waiting for the Wi-Fi network. Discovery resumes automatically." = "正在等待 Wi-Fi 网络，恢复后会自动继续扫描。";
 "Network changed. Scanning again." = "网络已切换，正在重新扫描。";
 "mDNS" = "mDNS";
+"ADB TCP" = "ADB TCP";
 "SSDP" = "SSDP";
 "Probe" = "探测";
 "Gateway" = "网关";

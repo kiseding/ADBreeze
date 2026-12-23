@@ -4,8 +4,7 @@ import Network
 final class ADBDeviceDiscovery: @unchecked Sendable {
     private typealias BrowserKind = ADBServiceKind
 
-    private var connectBrowser: NWBrowser?
-    private var pairingBrowser: NWBrowser?
+    private var browsers: [BrowserKind: NWBrowser] = [:]
     private var unicastBrowser: UnicastServiceBrowser?
     private var unicastGeneration: UUID?
     private var pathMonitor: NWPathMonitor?
@@ -97,8 +96,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         let pending = resolvers.values.flatMap { $0.values }
         resolvers.removeAll()
         readyBrowsers.removeAll()
-        let connectBrowser = connectBrowser
-        let pairingBrowser = pairingBrowser
+        let activeBrowsers = Array(browsers.values)
         let unicastBrowser = unicastBrowser
         let monitor = pathMonitor
         let probe = probeTask
@@ -107,8 +105,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         let verify = verifyTask
         let ssdp = ssdpTask
         let sweep = sweepTask
-        self.connectBrowser = nil
-        self.pairingBrowser = nil
+        browsers.removeAll()
         self.unicastBrowser = nil
         unicastGeneration = nil
         unicast = WirelessServices()
@@ -125,8 +122,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         lastPathSignature = nil
         releaseState()
 
-        connectBrowser?.cancel()
-        pairingBrowser?.cancel()
+        activeBrowsers.forEach { $0.cancel() }
         unicastBrowser?.cancel()
         monitor?.cancel()
         pending.forEach { $0.cancel() }
@@ -218,54 +214,42 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         let params = NWParameters()
         params.requiredInterfaceType = .wifi
 
-        let connectBrowser = NWBrowser(
-            for: .bonjour(type: BrowserKind.connect.rawValue, domain: "local."),
-            using: params
-        )
-        connectBrowser.browseResultsChangedHandler = { [weak self, weak connectBrowser] results, _ in
-            guard let connectBrowser, self?.isCurrent(connectBrowser, kind: .connect, runID: runID) == true else { return }
-            self?.resolveServices(results: results, kind: .connect, runID: runID)
-        }
-        connectBrowser.stateUpdateHandler = { [weak self, weak connectBrowser] state in
-            guard let connectBrowser, self?.isCurrent(connectBrowser, kind: .connect, runID: runID) == true else { return }
-            self?.handleBrowserState(state, kind: .connect, runID: runID)
-        }
-
-        let pairingBrowser = NWBrowser(
-            for: .bonjour(type: BrowserKind.pairing.rawValue, domain: "local."),
-            using: params
-        )
-        pairingBrowser.browseResultsChangedHandler = { [weak self, weak pairingBrowser] results, _ in
-            guard let pairingBrowser, self?.isCurrent(pairingBrowser, kind: .pairing, runID: runID) == true else { return }
-            self?.resolveServices(results: results, kind: .pairing, runID: runID)
-        }
-        pairingBrowser.stateUpdateHandler = { [weak self, weak pairingBrowser] state in
-            guard let pairingBrowser, self?.isCurrent(pairingBrowser, kind: .pairing, runID: runID) == true else { return }
-            self?.handleBrowserState(state, kind: .pairing, runID: runID)
+        var created: [BrowserKind: NWBrowser] = [:]
+        for kind in BrowserKind.allCases {
+            let browser = NWBrowser(
+                for: .bonjour(type: kind.rawValue, domain: "local."),
+                using: params
+            )
+            browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+                guard let browser, self?.isCurrent(browser, kind: kind, runID: runID) == true else { return }
+                self?.resolveServices(results: results, kind: kind, runID: runID)
+            }
+            browser.stateUpdateHandler = { [weak self, weak browser] state in
+                guard let browser, self?.isCurrent(browser, kind: kind, runID: runID) == true else { return }
+                self?.handleBrowserState(state, kind: kind, runID: runID)
+            }
+            created[kind] = browser
         }
 
         acquireState()
         guard activeRunID == runID, lastPathSignature != .offline else {
             releaseState()
-            connectBrowser.cancel()
-            pairingBrowser.cancel()
+            created.values.forEach { $0.cancel() }
             return
         }
-        self.connectBrowser = connectBrowser
-        self.pairingBrowser = pairingBrowser
+        self.browsers = created
         releaseState()
 
-        connectBrowser.start(queue: queue)
-        pairingBrowser.start(queue: queue)
+        created.values.forEach { $0.start(queue: queue) }
     }
 
     private func isCurrent(_ browser: NWBrowser, kind: BrowserKind, runID: UUID) -> Bool {
         stateLock.withLock {
-            activeRunID == runID && browser === (kind == .connect ? connectBrowser : pairingBrowser)
+            activeRunID == runID && browsers[kind] === browser
         }
     }
 
-    /// Rebuilds both browsers. Bonjour browsing does not reliably pick up
+    /// Rebuilds all browsers. Bonjour browsing does not reliably pick up
     /// services published before the phone joined a network, and a browser
     /// stuck in `.waiting` never recovers on its own, so a network change
     /// always starts from scratch.
@@ -275,14 +259,12 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             releaseState()
             return
         }
-        let oldConnect = connectBrowser
-        let oldPairing = pairingBrowser
+        let oldBrowsers = Array(browsers.values)
         let pending = resolvers.values.flatMap { $0.values }
         resolvers.removeAll()
         restartTask?.cancel()
         restartTask = nil
-        connectBrowser = nil
-        pairingBrowser = nil
+        browsers.removeAll()
         readyBrowsers.removeAll()
         bonjour = WirelessServices()
         if networkChanged {
@@ -303,8 +285,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         let continuation = activeContinuation
         releaseState()
 
-        oldConnect?.cancel()
-        oldPairing?.cancel()
+        oldBrowsers.forEach { $0.cancel() }
         pending.forEach { $0.cancel() }
         continuation?.yield(.devices(devices))
         if !offline { startBrowsers(runID: runID) }
@@ -321,7 +302,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             guard !Task.isCancelled else { return }
             self?.queue.async { [weak self] in
                 guard let self, self.stateLock.withLock({
-                    self.activeRunID == runID && self.restartTask != nil && self.readyBrowsers.count < 2
+                    self.activeRunID == runID && self.restartTask != nil && self.readyBrowsers.count < BrowserKind.allCases.count
                 }) else { return }
                 self.restartBrowsers(runID: runID)
             }
@@ -337,7 +318,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
                 return
             }
             readyBrowsers.insert(kind)
-            let allReady = readyBrowsers.count == 2
+            let allReady = readyBrowsers.count == BrowserKind.allCases.count
             if allReady {
                 restartTask?.cancel()
                 restartTask = nil
@@ -649,7 +630,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         }
 
         ssdpServices[service.host] = service
-        if bonjour.connect[service.host] == nil && unicast.connect[service.host] == nil {
+        if !bonjour.hasConnectable(host: service.host) && !unicast.hasConnectable(host: service.host) {
             directEndpoints[service.host] = ProbeRecord(port: port, source: .ssdp)
         }
         releaseState()
@@ -838,7 +819,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
         acquireState()
         defer { releaseState() }
         guard activeRunID == runID else { return true }
-        return !(bonjour.connect.isEmpty && unicast.connect.isEmpty && directEndpoints.isEmpty)
+        return bonjour.hasConnectable || unicast.hasConnectable || !directEndpoints.isEmpty
     }
 
     private func adopt(
@@ -848,7 +829,7 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     ) {
         acquireState()
         guard activeRunID == runID, !Task.isCancelled, lastPathSignature != .offline,
-              bonjour.connect[endpoint.host] == nil, unicast.connect[endpoint.host] == nil,
+              !bonjour.hasConnectable(host: endpoint.host), !unicast.hasConnectable(host: endpoint.host),
               // SSDP and the sweep both run at launch. Whoever lands first owns
               // the port: an SSDP hit may already carry the remembered
               // wireless-debugging port, which a plain 5555 probe would undo.
@@ -904,10 +885,13 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
             return
         }
         let previous = resolvers.updateValue(fresh, forKey: kind)
-        if kind == .connect {
+        switch kind {
+        case .connect:
             bonjour.connect = bonjour.connect.filter { fresh[$0.value.id] != nil }
-        } else {
+        case .pairing:
             bonjour.pairing = bonjour.pairing.filter { fresh[$0.value.name] != nil }
+        case .tcp:
+            bonjour.tcp = bonjour.tcp.filter { fresh[$0.value.id] != nil }
         }
         let devices = mergedDevicesLocked()
         let continuation = activeContinuation
@@ -941,16 +925,18 @@ final class ADBDeviceDiscovery: @unchecked Sendable {
     /// beats "adb-3A4F1B2C-9xQz0w" on a card.
     private func mergedDevicesLocked() -> [DiscoveredDevice] {
         let services = bonjour.includingFallback(unicast)
-        var devices = Array(services.connect.values)
+        let advertised = services.connectableByHost
+        var devices = Array(advertised.values)
         for index in devices.indices {
             let host = devices[index].host
             if let ssdp = ssdpServices[host], let name = ssdp.displayName {
                 devices[index].name = name
                 devices[index].modelName = ssdp.modelName
+            } else if devices[index].source == .bonjourTCP, let cached = knownNames[host] {
+                devices[index].name = cached
             }
-            devices[index].source = .bonjour
         }
-        for (host, record) in directEndpoints where services.connect[host] == nil {
+        for (host, record) in directEndpoints where advertised[host] == nil {
             let ssdp = ssdpServices[host]
             devices.append(
                 DiscoveredDevice(

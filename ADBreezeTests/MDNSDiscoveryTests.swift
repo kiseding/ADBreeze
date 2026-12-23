@@ -14,14 +14,38 @@ final class MDNSDiscoveryTests: XCTestCase {
         label(type) + label("_tcp") + label("local") + [0, 0, 12, 0x80, 1]
     }
 
-    func testQueriesBothAndroidTypesAndRequestsUnicast() {
-        let header: [UInt8] = [0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0]
+    func testQueriesAllAndroidTypesAndRequestsUnicast() {
+        let header: [UInt8] = [0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0]
         let connect = question("_adb-tls-connect")
         let pairing = question("_adb-tls-pairing")
-        XCTAssertEqual(ADBServiceMessage.query(), Data(header + connect + pairing))
+        let tcp = question("_adb")
+        XCTAssertEqual(ADBServiceMessage.query(), Data(header + connect + pairing + tcp))
         let followUp = ADBServiceMessage.query(for: id)
         XCTAssertEqual(followUp[5], 1)
         XCTAssertEqual(Array(followUp.dropFirst(12)), label(id.name) + connect.dropLast(4) + [0, 33, 0x80, 1])
+    }
+
+    func testParsesClassicTCPReplyWithCustomPort() {
+        let tcpID = ADBServiceMessage.Instance(kind: .tcp, name: "adb-TV01")
+        var bytes: [UInt8] = [0, 0, 0x84, 0, 0, 1, 0, 1, 0, 0, 0, 1]
+        bytes += question("_adb")
+        let local = UInt8(bytes.count - 11)
+        let target = label(tcpID.name) + [0xc0, 12]
+        bytes += [0xc0, 12, 0, 12, 0, 1, 0, 0, 0, 10, 0, UInt8(target.count)]
+        let instance = UInt8(bytes.count)
+        bytes += target
+        bytes += [0xc0, instance, 0, 33, 0x80, 1, 0, 0, 0, 10, 0, 16]
+        // Port 5556 (0x15B4)
+        bytes += [0, 0, 0, 0, 0x15, 0xB4]
+        bytes += label("android") + [0xc0, local]
+
+        let records = ADBServiceMessage.records(in: Data(bytes))
+        XCTAssertEqual(records, [.pointer(tcpID, ttl: 10), .service(tcpID, port: 5556, ttl: 10)])
+        var cache = ADBServiceCache()
+        cache.apply(records ?? [], now: 1)
+        XCTAssertEqual(cache.service(.tcp, host: host, now: 2),
+                       WirelessService(name: tcpID.name, host: host, port: 5556))
+        XCTAssertNil(cache.service(.connect, host: host, now: 2))
     }
 
     /// Echoed question, PTR answer, TXT in authority and a compressed SRV
@@ -120,6 +144,30 @@ final class MDNSDiscoveryTests: XCTestCase {
         XCTAssertEqual(rows.first?.source, .bonjour)
         system.insert(WirelessService(name: id.name, host: "192.168.43.2", port: 41002), kind: .connect)
         XCTAssertEqual(system.includingFallback(fallback).connect.count, 1)
+    }
+
+    func testTLSConnectWinsOverClassicTCPOnSameHost() {
+        var services = WirelessServices()
+        services.insert(WirelessService(name: "adb-tv-tcp", host: host, port: 5556), kind: .tcp)
+        XCTAssertTrue(services.hasConnectable)
+        XCTAssertTrue(services.hasConnectable(host: host))
+        XCTAssertEqual(services.connectableByHost[host]?.port, 5556)
+        XCTAssertEqual(services.connectableByHost[host]?.source, .bonjourTCP)
+
+        // When the same host also advertises TLS wireless debugging, TLS wins
+        // without producing a duplicate row.
+        var fallback = WirelessServices()
+        fallback.insert(WirelessService(name: id.name, host: host, port: 39001), kind: .connect)
+        let merged = services.includingFallback(fallback)
+        XCTAssertEqual(merged.connectableByHost.count, 1)
+        XCTAssertEqual(merged.connectableByHost[host]?.port, 39001)
+        XCTAssertEqual(merged.connectableByHost[host]?.source, .bonjour)
+
+        // A different host running only `_adb._tcp` stays visible alongside it.
+        services.insert(WirelessService(name: "adb-box", host: "192.168.43.2", port: 5555), kind: .tcp)
+        let both = services.includingFallback(fallback)
+        XCTAssertEqual(both.connectableByHost.count, 2)
+        XCTAssertEqual(both.connectableByHost["192.168.43.2"]?.source, .bonjourTCP)
     }
 
     func testDirectQueriesPreferWiFiGatewayAndStayLocal() {

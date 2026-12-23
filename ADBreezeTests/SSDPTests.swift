@@ -143,7 +143,7 @@ final class SSDPTests: XCTestCase {
     }
 
     func testEveryDiscoverySourceHasALabel() {
-        let sources: [DiscoverySource] = [.bonjour, .ssdp, .probe, .manual]
+        let sources: [DiscoverySource] = [.bonjour, .bonjourTCP, .ssdp, .probe, .gateway, .manual]
         for source in sources {
             XCTAssertFalse(source.label.isEmpty, "\(source) has no label")
         }

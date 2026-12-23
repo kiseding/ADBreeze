@@ -16,8 +16,13 @@ struct DeviceDetails: Equatable {
 /// How a device was found. Shown in the UI because the channels fail
 /// independently and the answer decides what to fix when nothing appears.
 enum DiscoverySource: String, Equatable, Sendable {
-    /// Bonjour/mDNS service record. Carries the real ADB service name.
+    /// Bonjour/mDNS wireless debugging service (`_adb-tls-connect._tcp` /
+    /// `_adb-tls-pairing._tcp`). Carries the paired ADB device GUID.
     case bonjour
+    /// Bonjour/mDNS classic ADB-over-TCP service (`_adb._tcp`). Advertises a
+    /// plain TCP port (default 5555 or custom `adb tcpip`) without a pairing
+    /// GUID.
+    case bonjourTCP
     /// SSDP/UPnP responder. Survives multicast filtering, and often knows the
     /// marketing model name of the device.
     case ssdp
@@ -32,6 +37,7 @@ enum DiscoverySource: String, Equatable, Sendable {
     var label: String {
         switch self {
         case .bonjour: return String(localized: "mDNS")
+        case .bonjourTCP: return String(localized: "ADB TCP")
         case .ssdp: return String(localized: "SSDP")
         case .probe: return String(localized: "Probe")
         case .gateway: return String(localized: "Gateway")
