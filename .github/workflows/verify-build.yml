@@ -5,8 +5,8 @@ name: Verify build
 # takes about seventeen minutes; this exists to answer two questions quickly:
 # does everything still compile, and do the tests pass?
 #
-# Use the Intel pool while GitHub reports macOS arm64 capacity constraints.
-# Both macos-15 and macos-26 currently target the same constrained arm64 pool.
+# Use the arm64 macOS 26 image. Requests for macos-15-intel now sit queued with
+# no runner for fifteen minutes and are cancelled before any step runs.
 on:
   workflow_dispatch:
 
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   compile:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
