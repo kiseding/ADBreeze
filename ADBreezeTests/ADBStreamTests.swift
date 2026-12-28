@@ -461,6 +461,183 @@ final class ADBClientProtocolTests: XCTestCase {
         )
     }
 
+    func testSyncListFallsBackToListV1WhenListV2IsUnknownCommand() async throws {
+        let transport = MockADBClientTransport()
+        let client = ADBClient(transport: transport)
+        let path = "/sdcard"
+
+        let operation = Task { try await client.listDirectoryEntries(path) }
+
+        // First attempt: STA2 succeeds, shell access check succeeds, LIS2 fails with unknown command 3253494c.
+        let open1 = try await waitForOpenDestination("sync:", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 301, remoteId: open1.arg0))
+        try await waitForSyncWrite(tag: "STA2", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 301, remoteId: open1.arg0))
+        await transport.enqueue(.writeMessage(localId: 301, remoteId: open1.arg0, data: syncStatV2(mode: 0o040755)))
+
+        let shell1 = try await waitForOpenDestination(
+            "shell,v2,raw:test -r '/sdcard' && test -x '/sdcard' || exit 13",
+            transport: transport
+        )
+        await transport.enqueue(.readyMessage(localId: 302, remoteId: shell1.arg0))
+        await transport.enqueue(.writeMessage(localId: 302, remoteId: shell1.arg0, data: shellV2Packet(id: 3, payload: Data([0]))))
+
+        try await waitForSyncWrite(tag: "LIS2", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 301, remoteId: open1.arg0))
+        let unknown = Data("unknown command 3253494c".utf8)
+        await transport.enqueue(.writeMessage(localId: 301, remoteId: open1.arg0, data: syncFrame(tag: "FAIL", value: UInt32(unknown.count), payload: unknown)))
+
+        // Fallback attempt on a fresh sync stream: STA2 succeeds, shell check succeeds, LIST v1 succeeds.
+        let open2 = try await waitForOpenDestination("sync:", occurrence: 2, transport: transport)
+        await transport.enqueue(.readyMessage(localId: 303, remoteId: open2.arg0))
+        try await waitForSyncWrite(tag: "STA2", occurrence: 2, transport: transport)
+        await transport.enqueue(.readyMessage(localId: 303, remoteId: open2.arg0))
+        await transport.enqueue(.writeMessage(localId: 303, remoteId: open2.arg0, data: syncStatV2(mode: 0o040755)))
+
+        let shell2 = try await waitForOpenDestination(
+            "shell,v2,raw:test -r '/sdcard' && test -x '/sdcard' || exit 13",
+            occurrence: 2,
+            transport: transport
+        )
+        await transport.enqueue(.readyMessage(localId: 304, remoteId: shell2.arg0))
+        await transport.enqueue(.writeMessage(localId: 304, remoteId: shell2.arg0, data: shellV2Packet(id: 3, payload: Data([0]))))
+
+        try await waitForSyncWrite(tag: "LIST", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 303, remoteId: open2.arg0))
+        let v1Reply = syncDentV1(mode: 0o040755, size: 0, modificationTime: 1_700_000_000, name: Data("Download".utf8))
+            + syncDentV1(mode: 0o100644, size: 1234, modificationTime: 1_700_000_001, name: Data("demo.apk".utf8))
+            + syncDentV1Done()
+        await transport.enqueue(.writeMessage(localId: 303, remoteId: open2.arg0, data: v1Reply))
+
+        let entries = try await operation.value
+        XCTAssertEqual(entries.map(\.name), ["Download", "demo.apk"])
+        XCTAssertTrue(entries[0].isDirectory)
+        XCTAssertEqual(entries[1].size, "1234")
+    }
+
+    func testSyncListFallsBackToStatV1ForSymlinkedDirectory() async throws {
+        let transport = MockADBClientTransport()
+        let client = ADBClient(transport: transport)
+        let path = "/sdcard"
+
+        let operation = Task { try await client.listDirectoryEntries(path) }
+
+        // First attempt: STA2 returns unknown command.
+        let open1 = try await waitForOpenDestination("sync:", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 401, remoteId: open1.arg0))
+        try await waitForSyncWrite(tag: "STA2", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 401, remoteId: open1.arg0))
+        let unknown = Data("unknown command 32415453".utf8)
+        await transport.enqueue(.writeMessage(localId: 401, remoteId: open1.arg0, data: syncFrame(tag: "FAIL", value: UInt32(unknown.count), payload: unknown)))
+
+        // Fallback attempt: STAT v1 returns symlink (S_IFLNK) as lstat("/sdcard") does on Android.
+        let open2 = try await waitForOpenDestination("sync:", occurrence: 2, transport: transport)
+        await transport.enqueue(.readyMessage(localId: 402, remoteId: open2.arg0))
+        try await waitForSyncWrite(tag: "STAT", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 402, remoteId: open2.arg0))
+        await transport.enqueue(.writeMessage(localId: 402, remoteId: open2.arg0, data: syncStatV1(mode: 0o120777)))
+
+        let shellCheck = try await waitForOpenDestination(
+            "shell,v2,raw:test -d '/sdcard' || exit 20; test -r '/sdcard' && test -x '/sdcard' || exit 13",
+            transport: transport
+        )
+        await transport.enqueue(.readyMessage(localId: 403, remoteId: shellCheck.arg0))
+        await transport.enqueue(.writeMessage(localId: 403, remoteId: shellCheck.arg0, data: shellV2Packet(id: 3, payload: Data([0]))))
+
+        // LIS2 still unknown -> triggers LIST v1 fallback on third sync stream.
+        try await waitForSyncWrite(tag: "LIS2", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 402, remoteId: open2.arg0))
+        let unknownList = Data("unknown command 3253494c".utf8)
+        await transport.enqueue(.writeMessage(localId: 402, remoteId: open2.arg0, data: syncFrame(tag: "FAIL", value: UInt32(unknownList.count), payload: unknownList)))
+
+        let open3 = try await waitForOpenDestination("sync:", occurrence: 3, transport: transport)
+        await transport.enqueue(.readyMessage(localId: 404, remoteId: open3.arg0))
+        try await waitForSyncWrite(tag: "STAT", occurrence: 2, transport: transport)
+        await transport.enqueue(.readyMessage(localId: 404, remoteId: open3.arg0))
+        await transport.enqueue(.writeMessage(localId: 404, remoteId: open3.arg0, data: syncStatV1(mode: 0o120777)))
+
+        let shellCheck2 = try await waitForOpenDestination(
+            "shell,v2,raw:test -d '/sdcard' || exit 20; test -r '/sdcard' && test -x '/sdcard' || exit 13",
+            occurrence: 2,
+            transport: transport
+        )
+        await transport.enqueue(.readyMessage(localId: 405, remoteId: shellCheck2.arg0))
+        await transport.enqueue(.writeMessage(localId: 405, remoteId: shellCheck2.arg0, data: shellV2Packet(id: 3, payload: Data([0]))))
+
+        try await waitForSyncWrite(tag: "LIST", transport: transport)
+        await transport.enqueue(.readyMessage(localId: 404, remoteId: open3.arg0))
+        let v1Reply = syncDentV1(mode: 0o100644, size: 42, modificationTime: 1_700_000_000, name: Data("notes.txt".utf8))
+            + syncDentV1Done()
+        await transport.enqueue(.writeMessage(localId: 404, remoteId: open3.arg0, data: v1Reply))
+
+        let entries = try await operation.value
+        XCTAssertEqual(entries.map(\.name), ["notes.txt"])
+    }
+
+    func testPushIncludesRegularFileModeBitAndSurfacesMidTransferSyncFail() async throws {
+        let transport = MockADBClientTransport()
+        let client = ADBClient(transport: transport, maxData: ADBMessage.maxPayload)
+        let remoteId: UInt32 = 120
+        let localId: UInt32 = 1
+
+        await transport.enqueue(.readyMessage(localId: remoteId, remoteId: localId)) // OPEN
+        await transport.enqueue(.readyMessage(localId: remoteId, remoteId: localId)) // SEND OKAY
+        let errMsg = Data("No space left on device".utf8)
+        await transport.enqueue(
+            .writeMessage(
+                localId: remoteId,
+                remoteId: localId,
+                data: syncFrame(tag: "FAIL", value: UInt32(errMsg.count), payload: errMsg)
+            )
+        )
+
+        do {
+            try await client.pushData(Data([1, 2, 3, 4]), to: "/data/local/tmp/a.apk", mode: 0o644)
+            XCTFail("Expected fileTransferFailed")
+        } catch ADBError.fileTransferFailed(let message) {
+            XCTAssertEqual(message, "No space left on device")
+        }
+
+        let sendWrite = try XCTUnwrap(transport.sentMessages.first { $0.commandType == .write })
+        let sendSpec = String(decoding: sendWrite.data.dropFirst(8), as: UTF8.self)
+        XCTAssertEqual(sendSpec, "/data/local/tmp/a.apk,\(0o100644)")
+    }
+
+    func testParseFeaturesFromDeviceBanner() {
+        let modern = ADBClient.parseFeatures(from: "device::ro.product.name=panther;features=shell_v2,cmd,stat_v2,ls_v2")
+        XCTAssertTrue(modern.hasBanner)
+        XCTAssertTrue(modern.features.contains("stat_v2"))
+        XCTAssertTrue(modern.features.contains("ls_v2"))
+
+        let headUnit = ADBClient.parseFeatures(from: "device::ro.product.name=car;features=shell_v2,cmd,stat_v2")
+        XCTAssertTrue(headUnit.hasBanner)
+        XCTAssertTrue(headUnit.features.contains("stat_v2"))
+        XCTAssertFalse(headUnit.features.contains("ls_v2"))
+
+        let legacy = ADBClient.parseFeatures(from: "device::")
+        XCTAssertTrue(legacy.hasBanner)
+        XCTAssertTrue(legacy.features.isEmpty)
+
+        let empty = ADBClient.parseFeatures(from: "")
+        XCTAssertFalse(empty.hasBanner)
+    }
+
+    func testParseApplicationsDumpCombinesPackagesAndLabels() {
+        let dump = """
+        K:com.autonavi.amapauto
+        K:com.example.music
+        P:com.autonavi.amapauto
+        L:高德地图车机版 labelRes=0x0 icon=0x1
+        P:com.example.music
+        L:null labelRes=0x7f010000
+        """
+        let apps = ADBClient.parseApplicationsDump(dump)
+        XCTAssertEqual(apps, [
+            AppInfo(packageName: "com.autonavi.amapauto", displayName: "高德地图车机版"),
+            AppInfo(packageName: "com.example.music"),
+        ])
+    }
+
     func testShellQuoteProtectsMetacharacters() {
         XCTAssertEqual(adbShellQuote(""), "''")
         XCTAssertEqual(adbShellQuote("simple path"), "'simple path'")
@@ -637,6 +814,37 @@ private func syncDentV2(
     return result
 }
 
+private func syncStatV1(
+    mode: UInt32,
+    size: UInt32 = 0,
+    modificationTime: UInt32 = 0
+) -> Data {
+    var result = Data("STAT".utf8)
+    result.appendLittleEndian(mode)
+    result.appendLittleEndian(size)
+    result.appendLittleEndian(modificationTime)
+    return result
+}
+
+private func syncDentV1(
+    mode: UInt32,
+    size: UInt32,
+    modificationTime: UInt32,
+    name: Data
+) -> Data {
+    var result = Data("DENT".utf8)
+    result.appendLittleEndian(mode)
+    result.appendLittleEndian(size)
+    result.appendLittleEndian(modificationTime)
+    result.appendLittleEndian(UInt32(name.count))
+    result.append(name)
+    return result
+}
+
+private func syncDentV1Done() -> Data {
+    Data("DONE".utf8) + Data(repeating: 0, count: 16)
+}
+
 private func syncDentV2Done() -> Data {
     Data("DONE".utf8) + Data(repeating: 0, count: 72)
 }
@@ -676,14 +884,16 @@ private func waitForSentMessageCount(
 
 private func waitForOpenDestination(
     _ destination: String,
+    occurrence: Int = 1,
     transport: MockADBClientTransport
 ) async throws -> ADBMessage {
     for _ in 0..<1_000 {
-        if let message = transport.sentMessages.first(where: { message in
+        let matches = transport.sentMessages.filter { message in
             guard message.commandType == .open else { return false }
             return String(decoding: message.data.dropLast(), as: UTF8.self) == destination
-        }) {
-            return message
+        }
+        if matches.count >= occurrence {
+            return matches[occurrence - 1]
         }
         try await Task.sleep(nanoseconds: 1_000_000)
     }
@@ -692,12 +902,14 @@ private func waitForOpenDestination(
 
 private func waitForSyncWrite(
     tag: String,
+    occurrence: Int = 1,
     transport: MockADBClientTransport
 ) async throws {
     for _ in 0..<1_000 {
-        if transport.sentMessages.contains(where: {
+        let count = transport.sentMessages.filter {
             $0.commandType == .write && syncTag($0.data) == tag
-        }) {
+        }.count
+        if count >= occurrence {
             return
         }
         try await Task.sleep(nanoseconds: 1_000_000)

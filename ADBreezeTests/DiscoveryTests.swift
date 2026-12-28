@@ -357,4 +357,58 @@ final class DiscoveryTests: XCTestCase {
             $0.discoveryHint = nil
         }
     }
+
+    func testConnectionLostTransitionsOutOfConnectedState() async {
+        let disconnected = LockIsolated(false)
+        var state = ConnectionFeature.State()
+        state.connectionState = .connected
+        state.connectedDevice = DiscoveredDevice(
+            id: "adb-car",
+            name: "Car",
+            host: "192.168.43.1",
+            port: 5555,
+            isPaired: false,
+            source: .gateway
+        )
+        let store = TestStore(initialState: state) { ConnectionFeature() } withDependencies: {
+            $0.adbClient.disconnect = { disconnected.withValue { $0 = true } }
+        }
+
+        await store.send(.connectionLost("Connection closed by remote")) {
+            $0.connectedDevice = nil
+            $0.connectingTo = nil
+            $0.connectionState = .error("Connection closed by remote")
+            $0.errorMessage = "Connection closed by remote"
+        }
+        XCTAssertTrue(disconnected.value)
+    }
+
+    func testTransportLossInChildFeatureReleasesAppSession() async {
+        var state = AppFeature.State()
+        state.connection.connectionState = .connected
+        state.connection.connectedDevice = DiscoveredDevice(
+            id: "adb-car",
+            name: "Car",
+            host: "192.168.43.1",
+            port: 5555,
+            isPaired: false,
+            source: .gateway
+        )
+        state.apps.isConnected = true
+        state.files.isConnected = true
+        let store = TestStore(initialState: state) { AppFeature() } withDependencies: {
+            $0.adbClient.disconnect = {}
+        }
+        store.exhaustivity = .off
+        await store.send(.apps(.installFinished(.failure(ADBError.connectionClosed))))
+        await store.receive(\.connection.connectionLost) {
+            $0.connection.connectedDevice = nil
+            $0.connection.connectionState = .error(ADBError.connectionClosed.localizedDescription)
+            $0.connection.errorMessage = ADBError.connectionClosed.localizedDescription
+        }
+        await store.skipReceivedActions()
+        await store.finish()
+        XCTAssertFalse(store.state.apps.isConnected)
+        XCTAssertFalse(store.state.files.isConnected)
+    }
 }

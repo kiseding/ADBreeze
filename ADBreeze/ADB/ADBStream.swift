@@ -79,9 +79,14 @@ actor ADBMessageRouter {
     private var inboxes: [UInt32: ADBStreamInbox] = [:]
     private var pumpTask: Task<Void, Never>?
     private var terminalError: Error?
+    private var onTerminalError: (@Sendable (Error) -> Void)?
 
     init(transport: any ADBMessageTransport) {
         self.transport = transport
+    }
+
+    func setOnTerminalError(_ handler: (@Sendable (Error) -> Void)?) {
+        onTerminalError = handler
     }
 
     func reset() async {
@@ -158,6 +163,7 @@ actor ADBMessageRouter {
             for inbox in currentInboxes {
                 await inbox.finish(throwing: error)
             }
+            onTerminalError?(error)
         }
         pumpTask = nil
     }

@@ -132,11 +132,17 @@ struct AppsFeature {
                         guard throttle.withValue({ $0.shouldReport(progress) }) else { return }
                         await send(.installProgressed(progress))
                     }
+                    let fileSize = (try? package.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                     do {
                         try await adbClient.pushFileWithProgress(package.url, remotePath, 0o644, reporter)
                         try Task.checkCancellation()
                         await send(.installUploadFinished)
-                        _ = try await adbClient.shell("pm install \(flags) \(adbShellQuote(remotePath))")
+                        try await Self.installPushedAPK(
+                            remotePath: remotePath,
+                            fileSize: fileSize,
+                            flags: flags,
+                            shell: adbClient.shell
+                        )
                         _ = try? await adbClient.shell("rm -f \(adbShellQuote(remotePath))")
                         await send(.installFinished(.success(())))
                     } catch {
@@ -179,7 +185,8 @@ struct AppsFeature {
                 return .run { send in
                     let flags = grantsPermissions ? "-r -g" : "-r"
                     do {
-                        _ = try await adbClient.shell("pm install \(flags) \(adbShellQuote(path))")
+                        let output = try await adbClient.shell("pm install \(flags) \(adbShellQuote(path))")
+                        try Self.validateInstallOutput(output)
                         await send(.installFinished(.success(())))
                     } catch {
                         await send(.installFinished(.failure(error)))
@@ -215,6 +222,45 @@ struct AppsFeature {
     private func clearFinishedInstall(_ state: inout State) {
         guard state.installProgress?.phase == .installed else { return }
         state.installProgress = nil
+    }
+
+    /// Stream the staged APK into `pm install -S <size>` over shell stdin so
+    /// `system_server` does not need direct read access to `/data/local/tmp`
+    /// (which fails with exit 255 / "Failed to parse APK file" on Android 8–10
+    /// head units when `umask` or SELinux restricts the file). Falls back to
+    /// path-based `pm install` only if `-S` itself is unsupported.
+    private static func installPushedAPK(
+        remotePath: String,
+        fileSize: Int,
+        flags: String,
+        shell: @Sendable (String) async throws -> String
+    ) async throws {
+        let quotedPath = adbShellQuote(remotePath)
+        guard fileSize > 0 else {
+            let output = try await shell("chmod 644 \(quotedPath) 2>/dev/null; pm install \(flags) \(quotedPath)")
+            try validateInstallOutput(output)
+            return
+        }
+        do {
+            let output = try await shell("pm install \(flags) -S \(fileSize) < \(quotedPath)")
+            try validateInstallOutput(output)
+        } catch {
+            if let adbError = error as? ADBError, adbError.isTransportLost {
+                throw error
+            }
+            let message = error.localizedDescription
+            if message.contains("INSTALL_FAILED") || message.contains("Failure [") {
+                throw error
+            }
+            let output = try await shell("chmod 644 \(quotedPath) 2>/dev/null; pm install \(flags) \(quotedPath)")
+            try validateInstallOutput(output)
+        }
+    }
+
+    private static func validateInstallOutput(_ output: String) throws {
+        if output.contains("Failure [") && !output.contains("Success") {
+            throw ADBError.commandFailed(output)
+        }
     }
 
     private func mutate(

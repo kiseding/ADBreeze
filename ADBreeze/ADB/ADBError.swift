@@ -43,4 +43,15 @@ enum ADBError: LocalizedError, Equatable {
             return String(localized: "Invalid response: \(msg)")
         }
     }
+
+    /// True when the underlying ADB TCP/TLS transport has been permanently
+    /// lost and cannot serve further streams until reconnected.
+    var isTransportLost: Bool {
+        switch self {
+        case .connectionClosed, .notConnected, .receiveFailed, .sendFailed:
+            return true
+        default:
+            return false
+        }
+    }
 }

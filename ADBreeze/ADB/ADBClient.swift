@@ -33,8 +33,17 @@ final class ADBClient: @unchecked Sendable {
 
     private(set) var deviceBanner: String = ""
     private(set) var maxData: UInt32 = 4096
+    private let capabilityLock = NSLock()
+    private var deviceFeatures: Set<String> = []
+    private var hasBannerFeatures = false
+    private var statV2Unsupported = false
+    private var listV2Unsupported = false
 
     var isConnected: Bool { transport.isConnected }
+
+    func setOnConnectionLost(_ handler: (@Sendable (Error) -> Void)?) async {
+        await router.setOnTerminalError(handler)
+    }
 
     init() throws {
         let crypto = try ADBCrypto()
@@ -141,7 +150,39 @@ final class ADBClient: @unchecked Sendable {
 
     private func handleConnectResponse(_ message: ADBMessage) {
         maxData = message.arg1
-        deviceBanner = message.dataString?.trimmingCharacters(in: .controlCharacters) ?? ""
+        let banner = message.dataString?.trimmingCharacters(in: .controlCharacters) ?? ""
+        deviceBanner = banner
+        let parsed = Self.parseFeatures(from: banner)
+        capabilityLock.withLock {
+            hasBannerFeatures = parsed.hasBanner
+            deviceFeatures = parsed.features
+            statV2Unsupported = false
+            listV2Unsupported = false
+        }
+    }
+
+    /// Parses the `features=` list from an ADB `CNXN` banner, e.g.
+    /// `device::ro.product.name=...;features=shell_v2,cmd,stat_v2,ls_v2`.
+    static func parseFeatures(from banner: String) -> (hasBanner: Bool, features: Set<String>) {
+        guard !banner.isEmpty else { return (false, []) }
+        for component in banner.split(separator: ";") {
+            if let range = component.range(of: "features=") {
+                let names = component[range.upperBound...]
+                    .split(separator: ",")
+                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                return (true, Set(names))
+            }
+        }
+        return (true, [])
+    }
+
+    private func preferredSyncCapabilities() -> (statV2: Bool, listV2: Bool) {
+        capabilityLock.withLock {
+            let statV2 = !statV2Unsupported && (!hasBannerFeatures || deviceFeatures.contains("stat_v2"))
+            let listV2 = !listV2Unsupported && (!hasBannerFeatures || deviceFeatures.contains("ls_v2"))
+            return (statV2, listV2)
+        }
     }
 
     // MARK: - Stream Management
@@ -371,30 +412,57 @@ extension ADBClient {
             .sorted()
     }
 
-    /// Reads installed packages together with app labels when Android exposes
-    /// them through aapt or its package-manager diagnostics.
+    /// Reads installed packages together with app labels in a single pass.
+    ///
+    /// Running `dumpsys package <pkg>` once per package stalls slow head units
+    /// for tens of seconds right after connecting. Querying `pm list packages`
+    /// plus one filtered `dumpsys package packages` scan finishes in under a
+    /// second while keeping the same labels.
     func listApplications(includeSystem: Bool = false) async throws -> [AppInfo] {
         let flag = includeSystem ? "" : "-3"
         let output = try await shell("""
-        pm list packages -f \(flag) | sed -n 's/^package://p' | while IFS= read -r entry; do
-          package=${entry##*=}
-          apk=${entry%=*}
-          label=''
-          if [ -n "$apk" ] && command -v aapt >/dev/null 2>&1; then
-            label=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^application-label:'//p" | head -n 1 | sed "s/'$//")
-          fi
-          if [ -z "$label" ]; then
-            label=$(dumpsys package "$package" 2>/dev/null | sed -n \
-              -e 's/^[[:space:]]*Application Label:[[:space:]]*//p' \
-              -e 's/.*nonLocalizedLabel=//p' | head -n 1)
-            case "$label" in null*) label='' ;; esac
-            label=${label% labelRes=*}
-            label=${label% icon=*}
-          fi
-          printf '%s\\t%s\\n' "$package" "$label"
-        done
+        pm list packages \(flag) | sed -n 's/^package:/K:/p'
+        dumpsys package packages 2>/dev/null | sed -n \
+          -e 's/^[[:space:]]*Package \\[\\([^]]*\\)\\].*/P:\\1/p' \
+          -e 's/^[[:space:]]*Application Label:[[:space:]]*/L:/p' \
+          -e 's/.*nonLocalizedLabel=/L:/p'
         """)
-        return AppInfo.parseList(output)
+        return Self.parseApplicationsDump(output)
+    }
+
+    static func parseApplicationsDump(_ output: String) -> [AppInfo] {
+        var packages: [String] = []
+        var seenPackages: Set<String> = []
+        var labels: [String: String] = [:]
+        var currentPackage: String?
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("K:") {
+                let pkg = String(line.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !pkg.isEmpty, seenPackages.insert(pkg).inserted {
+                    packages.append(pkg)
+                }
+            } else if line.hasPrefix("P:") {
+                let pkg = String(line.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                currentPackage = pkg.isEmpty ? nil : pkg
+            } else if line.hasPrefix("L:"), let pkg = currentPackage, labels[pkg] == nil {
+                var label = String(line.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let range = label.range(of: " labelRes=") {
+                    label = String(label[..<range.lowerBound])
+                }
+                if let range = label.range(of: " icon=") {
+                    label = String(label[..<range.lowerBound])
+                }
+                label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty && !label.hasPrefix("null") {
+                    labels[pkg] = label
+                }
+            }
+        }
+
+        let lines = packages.map { "\($0)\t\(labels[$0] ?? "")" }.joined(separator: "\n")
+        return AppInfo.parseList(lines)
     }
 
     func uninstallPackage(_ packageName: String, keepData: Bool = false) async throws -> String {
@@ -417,35 +485,93 @@ extension ADBClient {
 
     /// List a directory using ADB's binary SYNC LIST protocol. Unlike `ls`,
     /// this preserves spaces, newlines, locale-independent metadata, and file
-    /// type bits without parsing human-readable shell output. STAT_V2 is used
-    /// first because adbd reports both an inaccessible directory and an empty
-    /// directory as an empty LIST response.
+    /// type bits without parsing human-readable shell output.
+    ///
+    /// Uses `STA2` / `LIS2` when the device advertises `stat_v2` / `ls_v2`
+    /// (Android 8+ / Android 11+), and automatically falls back to SYNC v1
+    /// (`STAT` / `LIST`) on older Android builds such as car head units.
     func listDirectoryEntries(_ path: String) async throws -> [FileEntry] {
+        var caps = preferredSyncCapabilities()
+        while true {
+            do {
+                return try await listDirectoryEntriesOnce(
+                    path,
+                    useStatV2: caps.statV2,
+                    useListV2: caps.listV2
+                )
+            } catch SyncFallbackError.statV2Unsupported where caps.statV2 {
+                capabilityLock.withLock { statV2Unsupported = true }
+                caps.statV2 = false
+            } catch SyncFallbackError.listV2Unsupported where caps.listV2 {
+                capabilityLock.withLock { listV2Unsupported = true }
+                caps.listV2 = false
+            }
+        }
+    }
+
+    private func listDirectoryEntriesOnce(
+        _ path: String,
+        useStatV2: Bool,
+        useListV2: Bool
+    ) async throws -> [FileEntry] {
         let stream = try await openStream(destination: "sync:")
         do {
             let pathData = Data(path.utf8)
-            try await sendServiceBytes(
-                SyncFrame.encoded(id: .statV2, value: UInt32(pathData.count), data: pathData),
-                over: stream
-            )
-
-            let stat = try await receiveStatV2(over: stream, decoder: SyncStatV2Decoder())
-            guard stat.error == 0 else {
-                throw ADBError.fileTransferFailed(
-                    Self.syncErrnoDescription(stat.error, operation: "Open", path: path)
+            let requireDirectoryCheck: Bool
+            if useStatV2 {
+                try await sendServiceBytes(
+                    SyncFrame.encoded(id: .statV2, value: UInt32(pathData.count), data: pathData),
+                    over: stream
                 )
+                let stat: SyncStatV2
+                do {
+                    stat = try await receiveStatV2(over: stream, decoder: SyncStatV2Decoder())
+                } catch ADBError.fileTransferFailed(let message)
+                    where Self.isUnknownSyncCommand(message) {
+                    throw SyncFallbackError.statV2Unsupported
+                }
+                guard stat.error == 0 else {
+                    throw ADBError.fileTransferFailed(
+                        Self.syncErrnoDescription(stat.error, operation: "Open", path: path)
+                    )
+                }
+                guard stat.mode & 0o170000 == 0o040000 else {
+                    throw ADBError.fileTransferFailed("Not a directory: \(path)")
+                }
+                requireDirectoryCheck = false
+            } else {
+                try await sendServiceBytes(
+                    SyncFrame.encoded(id: .stat, value: UInt32(pathData.count), data: pathData),
+                    over: stream
+                )
+                let stat = try await receiveStatV1(over: stream, decoder: SyncStatV1Decoder())
+                guard stat.mode != 0 else {
+                    throw ADBError.fileTransferFailed(
+                        Self.syncErrnoDescription(2, operation: "Open", path: path)
+                    )
+                }
+                let fileType = stat.mode & 0o170000
+                // `STAT` v1 uses `lstat()`, so `/sdcard` reports S_IFLNK; let
+                // the shell check follow the link and confirm it is a directory.
+                guard fileType == 0o040000 || fileType == 0o120000 else {
+                    throw ADBError.fileTransferFailed("Not a directory: \(path)")
+                }
+                requireDirectoryCheck = fileType == 0o120000
             }
-            guard stat.mode & 0o170000 == 0o040000 else {
-                throw ADBError.fileTransferFailed("Not a directory: \(path)")
-            }
-            try await verifyDirectoryAccess(path)
+            try await verifyDirectoryAccess(path, requireDirectory: requireDirectoryCheck)
 
             try await sendServiceBytes(
-                SyncFrame.encoded(id: .listV2, value: UInt32(pathData.count), data: pathData),
+                SyncFrame.encoded(
+                    id: useListV2 ? .listV2 : .list,
+                    value: UInt32(pathData.count),
+                    data: pathData
+                ),
                 over: stream
             )
 
-            let decoder = SyncDirectoryV2Decoder()
+            let decoder: any SyncDirectoryDecoder = useListV2
+                ? SyncDirectoryV2Decoder()
+                : SyncDirectoryV1Decoder()
             var entries: [FileEntry] = []
             while true {
                 try Task.checkCancellation()
@@ -466,6 +592,9 @@ extension ADBClient {
                     try await stream.close()
                     return entries
                 case .failure(let message):
+                    if useListV2, Self.isUnknownSyncCommand(message) {
+                        throw SyncFallbackError.listV2Unsupported
+                    }
                     throw ADBError.fileTransferFailed(message)
                 }
             }
@@ -475,13 +604,23 @@ extension ADBClient {
         }
     }
 
-    /// LIST_V2 returns a zeroed DONE when `opendir` fails, discarding errno.
+    private static func isUnknownSyncCommand(_ message: String) -> Bool {
+        message.lowercased().contains("unknown command")
+    }
+
+    /// LIST/LIST_V2 returns a zeroed DONE when `opendir` fails, discarding errno.
     /// Check the shell user's read/search permissions first so a denied folder
     /// cannot be presented as an empty one.
-    private func verifyDirectoryAccess(_ path: String) async throws {
+    private func verifyDirectoryAccess(_ path: String, requireDirectory: Bool = false) async throws {
         let quotedPath = adbShellQuote(path)
+        let command = requireDirectory
+            ? "test -d \(quotedPath) || exit 20; test -r \(quotedPath) && test -x \(quotedPath) || exit 13"
+            : "test -r \(quotedPath) && test -x \(quotedPath) || exit 13"
         do {
-            _ = try await shell("test -r \(quotedPath) && test -x \(quotedPath) || exit 13")
+            _ = try await shell(command)
+        } catch ADBError.commandFailed(let message)
+            where message.hasPrefix("Exit status 20:") {
+            throw ADBError.fileTransferFailed("Not a directory: \(path)")
         } catch ADBError.commandFailed(let message)
             where message.hasPrefix("Exit status 13:") {
             throw ADBError.fileTransferFailed("Open failed for \(path): Permission denied")
@@ -526,7 +665,11 @@ extension ADBClient {
     ) async throws {
         let stream = try await openStream(destination: "sync:")
         do {
-            let pathAndMode = Data("\(remotePath),\(mode)".utf8)
+            // Standard `adb push` includes `S_IFREG` (`0o100000`) alongside the
+            // permission bits so older or customized `adbd` builds never treat
+            // the mode as a special file or strip read permissions.
+            let fileMode: UInt32 = (mode & 0o170000) == 0 ? (0o100000 | mode) : mode
+            let pathAndMode = Data("\(remotePath),\(fileMode)".utf8)
             try await sendServiceBytes(
                 SyncFrame.encoded(id: .send, value: UInt32(pathAndMode.count), data: pathAndMode),
                 over: stream
@@ -678,18 +821,42 @@ extension ADBClient {
             try Task.checkCancellation()
             let end = min(offset + payloadLimit, data.count)
             try await stream.write(Data(data[offset..<end]))
-            let acknowledgement = try await stream.readMessage()
-            switch acknowledgement.commandType {
-            case .ready:
-                break
-            case .close:
-                await stream.acknowledgeRemoteClose()
-                throw ADBError.connectionClosed
-            default:
-                throw ADBError.protocolError("Expected transport OKAY after WRTE")
+            var acknowledged = false
+            while !acknowledged {
+                let acknowledgement = try await stream.readMessage()
+                switch acknowledgement.commandType {
+                case .ready:
+                    acknowledged = true
+                case .write:
+                    try await stream.sendReady()
+                    if let failure = Self.extractSyncFailure(from: acknowledgement.data) {
+                        throw ADBError.fileTransferFailed(failure)
+                    }
+                    throw ADBError.protocolError("Unexpected data while writing SYNC stream")
+                case .close:
+                    await stream.acknowledgeRemoteClose()
+                    throw ADBError.fileTransferFailed("Remote closed file transfer stream unexpectedly")
+                default:
+                    throw ADBError.protocolError("Expected transport OKAY after WRTE")
+                }
             }
             offset = end
         }
+    }
+
+    private static func extractSyncFailure(from data: Data) -> String? {
+        guard data.count >= 8 else { return nil }
+        let rawID = data.withUnsafeBytes {
+            $0.loadUnaligned(as: UInt32.self).littleEndian
+        }
+        guard rawID == SyncID.fail.rawValue else { return nil }
+        let length = Int(data.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self).littleEndian
+        })
+        let messageData = data.dropFirst(8).prefix(length)
+        let text = String(decoding: messageData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "Unknown sync error" : text
     }
 
     private func receiveSyncFrame(
@@ -717,7 +884,7 @@ extension ADBClient {
 
     private func receiveDirectoryRecord(
         over stream: ADBStream,
-        decoder: SyncDirectoryV2Decoder
+        decoder: any SyncDirectoryDecoder
     ) async throws -> SyncDirectoryRecord {
         while true {
             if let record = try decoder.takeRecord() {
@@ -731,6 +898,28 @@ extension ADBClient {
             case .close:
                 await stream.acknowledgeRemoteClose()
                 throw ADBError.fileTransferFailed("SYNC LIST closed before DONE")
+            default:
+                continue
+            }
+        }
+    }
+
+    private func receiveStatV1(
+        over stream: ADBStream,
+        decoder: SyncStatV1Decoder
+    ) async throws -> SyncStatV1 {
+        while true {
+            if let stat = try decoder.takeStat() {
+                return stat
+            }
+            let message = try await stream.readMessage()
+            switch message.commandType {
+            case .write:
+                decoder.append(message.data)
+                try await stream.sendReady()
+            case .close:
+                await stream.acknowledgeRemoteClose()
+                throw ADBError.fileTransferFailed("SYNC STAT closed before a complete response")
             default:
                 continue
             }
@@ -917,7 +1106,13 @@ private final class ShellV2Decoder {
     }
 }
 
+private enum SyncFallbackError: Error {
+    case statV2Unsupported
+    case listV2Unsupported
+}
+
 private enum SyncID: UInt32 {
+    case stat = 0x54415453       // STAT
     case list = 0x5453494C       // LIST
     case dent = 0x544E4544       // DENT
     case statV2 = 0x32415453     // STA2
@@ -979,7 +1174,7 @@ private final class SyncFrameDecoder {
 
         let payloadLength: Int
         switch id {
-        case .send, .receive, .data, .fail, .list, .statV2, .listV2:
+        case .send, .receive, .data, .fail, .stat, .list, .statV2, .listV2:
             payloadLength = Int(value)
         case .done, .okay:
             payloadLength = 0
@@ -1060,7 +1255,110 @@ private final class SyncStatV2Decoder {
     }
 }
 
-private final class SyncDirectoryV2Decoder {
+private protocol SyncDirectoryDecoder: AnyObject {
+    func append(_ data: Data)
+    func takeRecord() throws -> SyncDirectoryRecord?
+}
+
+private struct SyncStatV1 {
+    let mode: UInt32
+    let size: UInt32
+    let modificationTime: UInt32
+}
+
+private final class SyncStatV1Decoder {
+    private var buffer = Data()
+
+    func append(_ data: Data) {
+        buffer.append(data)
+    }
+
+    func takeStat() throws -> SyncStatV1? {
+        guard buffer.count >= 8 else { return nil }
+        let rawID = uint32(at: 0)
+        if rawID == SyncID.fail.rawValue {
+            let messageLength = Int(uint32(at: 4))
+            guard messageLength <= Int(ADBMessage.maxPayload) else {
+                throw ADBError.protocolError("SYNC STAT failure message is too large")
+            }
+            guard buffer.count >= 8 + messageLength else { return nil }
+            let message = String(decoding: buffer.dropFirst(8).prefix(messageLength), as: UTF8.self)
+            throw ADBError.fileTransferFailed(message)
+        }
+        guard rawID == SyncID.stat.rawValue else {
+            throw ADBError.protocolError("Unexpected SYNC STAT response id")
+        }
+        guard buffer.count >= 16 else { return nil }
+        let stat = SyncStatV1(
+            mode: uint32(at: 4),
+            size: uint32(at: 8),
+            modificationTime: uint32(at: 12)
+        )
+        buffer.removeFirst(16)
+        return stat
+    }
+
+    private func uint32(at offset: Int) -> UInt32 {
+        buffer.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self).littleEndian
+        }
+    }
+}
+
+private final class SyncDirectoryV1Decoder: SyncDirectoryDecoder {
+    private var buffer = Data()
+
+    func append(_ data: Data) {
+        buffer.append(data)
+    }
+
+    func takeRecord() throws -> SyncDirectoryRecord? {
+        guard buffer.count >= 8 else { return nil }
+        let rawID = uint32(at: 0)
+        switch rawID {
+        case SyncID.dent.rawValue:
+            guard buffer.count >= 20 else { return nil }
+            let mode = uint32(at: 4)
+            let size = UInt64(uint32(at: 8))
+            let modificationTime = Int64(uint32(at: 12))
+            let nameLength = Int(uint32(at: 16))
+            guard nameLength <= Int(ADBMessage.maxPayload) else {
+                throw ADBError.protocolError("SYNC DENT name is too large")
+            }
+            guard buffer.count >= 20 + nameLength else { return nil }
+            let name = Data(buffer.dropFirst(20).prefix(nameLength))
+            buffer.removeFirst(20 + nameLength)
+            return .entry(mode: mode, size: size, modificationTime: modificationTime, name: name)
+
+        case SyncID.done.rawValue:
+            // LIST v1 sends a zeroed 20-byte sync_dent structure for DONE.
+            guard buffer.count >= 20 else { return nil }
+            buffer.removeFirst(20)
+            return .done
+
+        case SyncID.fail.rawValue:
+            let messageLength = Int(uint32(at: 4))
+            guard messageLength <= Int(ADBMessage.maxPayload) else {
+                throw ADBError.protocolError("SYNC LIST failure message is too large")
+            }
+            guard buffer.count >= 8 + messageLength else { return nil }
+            let messageData = Data(buffer.dropFirst(8).prefix(messageLength))
+            buffer.removeFirst(8 + messageLength)
+            return .failure(String(decoding: messageData, as: UTF8.self))
+
+        default:
+            throw ADBError.protocolError("Unexpected SYNC LIST response id")
+        }
+    }
+
+    private func uint32(at offset: Int) -> UInt32 {
+        buffer.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self).littleEndian
+        }
+    }
+}
+
+private final class SyncDirectoryV2Decoder: SyncDirectoryDecoder {
     private var buffer = Data()
 
     func append(_ data: Data) {

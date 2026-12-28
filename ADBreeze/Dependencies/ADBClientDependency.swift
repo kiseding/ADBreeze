@@ -23,6 +23,8 @@ final class TransferProgressReporter: Sendable {
 struct ADBClientDependency: Sendable {
     var connect: @Sendable (_ host: String, _ port: UInt16) async throws -> String
     var disconnect: @Sendable () -> Void
+    /// Emits a message when the active ADB TCP/TLS session drops unexpectedly.
+    var connectionLossEvents: @Sendable () -> AsyncStream<String> = { AsyncStream { $0.finish() } }
     var resetIdentity: @Sendable () async throws -> Void
     var completeIdentityReset: @Sendable () throws -> Void
     /// SHA-256 of the stored public key, or `nil` before an identity exists.
@@ -67,6 +69,8 @@ extension ADBClientDependency: DependencyKey {
         struct RuntimeState {
             var client: ADBClient?
             var generation: UInt64 = 0
+            var lossContinuation: AsyncStream<String>.Continuation?
+            var pendingLossMessage: String?
         }
 
         let runtime = LockIsolated(RuntimeState())
@@ -86,13 +90,17 @@ extension ADBClientDependency: DependencyKey {
 
         return Self(
             connect: { host, port in
-                let reservation = runtime.withValue { state -> (UInt64, ADBClient?) in
+                let reservation = runtime.withValue { state -> (UInt64, ADBClient?, AsyncStream<String>.Continuation?) in
                     state.generation &+= 1
                     let previousClient = state.client
+                    let previousLoss = state.lossContinuation
                     state.client = nil
-                    return (state.generation, previousClient)
+                    state.lossContinuation = nil
+                    state.pendingLossMessage = nil
+                    return (state.generation, previousClient, previousLoss)
                 }
                 let generation = reservation.0
+                reservation.2?.finish()
                 reservation.1?.disconnect()
                 return try await serializer.run {
                     let newClient = try ADBClient()
@@ -114,6 +122,21 @@ extension ADBClientDependency: DependencyKey {
                         guard isCurrent else {
                             throw CancellationError()
                         }
+                        await newClient.setOnConnectionLost { error in
+                            let message = error.localizedDescription
+                            let continuation = runtime.withValue { state -> AsyncStream<String>.Continuation? in
+                                guard state.generation == generation, state.client === newClient else { return nil }
+                                state.client = nil
+                                let cont = state.lossContinuation
+                                state.lossContinuation = nil
+                                if cont == nil {
+                                    state.pendingLossMessage = message
+                                }
+                                return cont
+                            }
+                            continuation?.yield(message)
+                            continuation?.finish()
+                        }
                         return newClient.deviceBanner
                     } catch {
                         newClient.disconnect()
@@ -127,13 +150,36 @@ extension ADBClientDependency: DependencyKey {
                 }
             },
             disconnect: {
-                let disconnectedClient = runtime.withValue { state -> ADBClient? in
+                let resources = runtime.withValue { state -> (ADBClient?, AsyncStream<String>.Continuation?) in
                     state.generation &+= 1
                     let disconnectedClient = state.client
+                    let continuation = state.lossContinuation
                     state.client = nil
-                    return disconnectedClient
+                    state.lossContinuation = nil
+                    state.pendingLossMessage = nil
+                    return (disconnectedClient, continuation)
                 }
-                disconnectedClient?.disconnect()
+                resources.1?.finish()
+                resources.0?.disconnect()
+            },
+            connectionLossEvents: {
+                AsyncStream { continuation in
+                    let outcome = runtime.withValue { state -> (AsyncStream<String>.Continuation?, String?) in
+                        let old = state.lossContinuation
+                        if let pending = state.pendingLossMessage {
+                            state.pendingLossMessage = nil
+                            state.lossContinuation = nil
+                            return (old, pending)
+                        }
+                        state.lossContinuation = continuation
+                        return (old, nil)
+                    }
+                    outcome.0?.finish()
+                    if let pending = outcome.1 {
+                        continuation.yield(pending)
+                        continuation.finish()
+                    }
+                }
             },
             resetIdentity: {
                 try ADBCrypto.markIdentityResetPending()

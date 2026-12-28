@@ -39,6 +39,7 @@ struct ConnectionFeature {
         case stopDiscovery
         case connect(DiscoveredDevice)
         case connectionFinished(DiscoveredDevice, Result<String, Error>)
+        case connectionLost(String)
         case disconnect
         case savePairedDevice(PairedDevice)
         case pairedDeviceSaved(Result<[PairedDevice], Error>)
@@ -67,7 +68,7 @@ struct ConnectionFeature {
         case failed(ADBError)
     }
 
-    private enum CancelID { case discovery, connection, model }
+    private enum CancelID { case discovery, connection, model, sessionHealth }
 
     @Dependency(\.adbClient) var adbClient
     @Dependency(\.deviceDiscoveryClient) var discoveryClient
@@ -241,13 +242,22 @@ struct ConnectionFeature {
                 // Ask the device what it is. This is the only name a head unit
                 // that skips SSDP and hides from mDNS will ever get.
                 let host = device.host
-                return .run { send in
-                    guard let model = try? await adbClient.getDeviceProperty("ro.product.model"),
-                          !model.isEmpty, !Task.isCancelled else { return }
-                    discoveryClient.rememberName(host, model)
-                    await send(.deviceNameRemembered(host: host, name: model))
-                }
-                .cancellable(id: CancelID.model, cancelInFlight: true)
+                return .merge(
+                    .run { send in
+                        for await message in adbClient.connectionLossEvents() {
+                            guard !Task.isCancelled else { return }
+                            await send(.connectionLost(message))
+                        }
+                    }
+                    .cancellable(id: CancelID.sessionHealth, cancelInFlight: true),
+                    .run { send in
+                        guard let model = try? await adbClient.getDeviceProperty("ro.product.model"),
+                              !model.isEmpty, !Task.isCancelled else { return }
+                        discoveryClient.rememberName(host, model)
+                        await send(.deviceNameRemembered(host: host, name: model))
+                    }
+                    .cancellable(id: CancelID.model, cancelInFlight: true)
+                )
 
             case .deviceNameRemembered(let host, let name):
                 for index in state.discoveredDevices.indices {
@@ -267,12 +277,29 @@ struct ConnectionFeature {
                 state.errorMessage = error.localizedDescription
                 return .none
 
+            case .connectionLost(let message):
+                guard state.connectionState == .connected else { return .none }
+                adbClient.disconnect()
+                state.connectedDevice = nil
+                state.connectingTo = nil
+                state.connectionState = .error(message)
+                state.errorMessage = message
+                return .merge(
+                    .cancel(id: CancelID.connection),
+                    .cancel(id: CancelID.model),
+                    .cancel(id: CancelID.sessionHealth)
+                )
+
             case .disconnect:
                 adbClient.disconnect()
                 state.connectedDevice = nil
                 state.connectingTo = nil
                 state.connectionState = .disconnected
-                return .merge(.cancel(id: CancelID.connection), .cancel(id: CancelID.model))
+                return .merge(
+                    .cancel(id: CancelID.connection),
+                    .cancel(id: CancelID.model),
+                    .cancel(id: CancelID.sessionHealth)
+                )
 
             case .savePairedDevice(let device):
                 var devices = state.pairedDevices.filter { existing in

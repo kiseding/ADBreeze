@@ -112,4 +112,63 @@ final class AppsInstallTests: XCTestCase {
 
         XCTAssertEqual(command.value, "pm install -r -g '/data/local/tmp/my app.apk'")
     }
+
+    func testLocalInstallStreamsViaStdinAndFallsBackOnlyIfStreamFlagIsUnsupported() async throws {
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("demo-\(UUID()).apk")
+        defer { try? FileManager.default.removeItem(at: inbox) }
+        try Data([0x50, 0x4b, 3, 4, 5, 6]).write(to: inbox)
+        let package = try ImportedAPK(pickerCopy: inbox)
+        let commands = LockIsolated<[String]>([])
+        var state = AppsFeature.State()
+        state.isConnected = true
+        let store = TestStore(initialState: state) { AppsFeature() } withDependencies: {
+            $0.adbClient.pushFileWithProgress = { _, _, _, _ in }
+            $0.adbClient.shell = { command in
+                commands.withValue { $0.append(command) }
+                if command.contains(" -S ") {
+                    throw ADBError.commandFailed("Exit status 1: Unknown option: -S")
+                }
+                return "Success"
+            }
+            $0.adbClient.listApplications = { _ in [] }
+        }
+        await store.send(.install(package)) {
+            $0.isInstalling = true
+            $0.installProgress = InstallProgress(fileName: inbox.lastPathComponent, phase: .uploading)
+        }
+        await store.receive(\.installUploadFinished) { $0.installProgress?.phase = .installing }
+        await store.receive(\.installFinished) {
+            $0.isInstalling = false
+            $0.installProgress?.phase = .installed
+        }
+        await store.receive(\.load) { $0.isLoading = true }
+        await store.receive(\.loaded) {
+            $0.isLoading = false
+            $0.installProgress = nil
+        }
+        await store.finish()
+        let ran = commands.value
+        XCTAssertEqual(ran.count, 3)
+        XCTAssertTrue(ran[0].hasPrefix("pm install -r -g -S 6 < '/data/local/tmp/iadb-install-"))
+        XCTAssertTrue(ran[1].contains("chmod 644 '/data/local/tmp/iadb-install-"))
+        XCTAssertTrue(ran[1].contains("pm install -r -g '/data/local/tmp/iadb-install-"))
+        XCTAssertTrue(ran[2].hasPrefix("rm -f '/data/local/tmp/iadb-install-"))
+    }
+
+    func testInstallSurfacesZeroExitFailureOutput() async {
+        var state = AppsFeature.State()
+        state.isConnected = true
+        let store = TestStore(initialState: state) { AppsFeature() } withDependencies: {
+            $0.adbClient.shell = { _ in "Failure [INSTALL_FAILED_OLDER_SDK]" }
+        }
+        await store.send(.installRemote("/data/local/tmp/demo.apk")) {
+            $0.isInstalling = true
+            $0.installProgress = InstallProgress(fileName: "demo.apk", phase: .installing)
+        }
+        await store.receive(\.installFinished) {
+            $0.isInstalling = false
+            $0.installProgress = nil
+            $0.errorMessage = ADBError.commandFailed("Failure [INSTALL_FAILED_OLDER_SDK]").localizedDescription
+        }
+    }
 }

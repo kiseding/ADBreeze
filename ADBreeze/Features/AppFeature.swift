@@ -98,8 +98,24 @@ struct AppFeature {
                 )
 
             case .connection(.connectionFinished(_, .failure)),
+                 .connection(.connectionLost),
                  .connection(.disconnect):
                 return releaseSession()
+
+            case .apps(.loaded(.failure(let error))),
+                 .apps(.mutationFinished(_, _, .failure(let error))),
+                 .apps(.installFinished(.failure(let error))),
+                 .files(.loaded(_, .failure(let error))),
+                 .files(.operationFinished(.failure(let error))),
+                 .files(.downloadFinished(.failure(let error))),
+                 .deviceInfo(.fetched(.failure(let error))),
+                 .deviceInfo(.rebooted(.failure(let error))):
+                guard state.connection.connectionState == .connected,
+                      let adbError = error as? ADBError,
+                      adbError.isTransportLost else {
+                    return .none
+                }
+                return .send(.connection(.connectionLost(adbError.localizedDescription)))
 
             case .connection(.identityReset(.success)):
                 return .merge(

@@ -88,8 +88,13 @@ final class ADBTransportSTLS: NSObject, @unchecked Sendable, ADBClientTransport 
         try Task.checkCancellation()
 
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = timeout
-        configuration.timeoutIntervalForResource = max(timeout, 60)
+        configuration.timeoutIntervalForRequest = max(timeout, 60)
+        // URLSessionStreamTask treats timeoutIntervalForResource as a hard
+        // wall-clock limit on the entire TCP connection lifetime, not an idle
+        // timeout. Keep Apple's 7-day default so active ADB sessions are not
+        // killed after 60 seconds; handshake deadlines are enforced via
+        // receiveMessage(timeout:).
+        configuration.timeoutIntervalForResource = 604_800
         let session = URLSession(
             configuration: configuration,
             delegate: delegateProxy,
